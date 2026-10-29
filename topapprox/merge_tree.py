@@ -79,6 +79,20 @@ class MergeTree:
     def n_vertices(self) -> int:
         return int(self.birth.shape[0])
 
+    @cached_property
+    def merge_index(self):
+        """Cached full-tree index for stable minimax connection-height queries."""
+        from .metrics import MergeHeightIndex
+        return MergeHeightIndex(self)
+
+    def merge_height(self, pairs):
+        """Connection heights for full-tree vertex pairs of shape (..., 2).
+
+        This uses death-weighted paths, not the birth of an elder-tree LCA.
+        Filter front ends restrict indices to original samples.
+        """
+        return self.merge_index.query(pairs)
+
     # ------------------------------------------------------------------
     # Derived quantities
     # ------------------------------------------------------------------
@@ -279,8 +293,8 @@ class MergeTree:
         """Birth value of the basin each vertex belongs to at threshold ``epsilon``.
 
         Parents are born before their children, so feeding the result to a
-        sequential colour map shows the hierarchy directly: the colour gap
-        between a basin and its parent is its persistence.
+        sequential colour map shows the ancestor order: colour differences
+        encode birth-level differences, not persistence.
         """
         return self.birth[self.basin_representatives(epsilon)]
 

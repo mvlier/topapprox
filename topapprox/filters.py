@@ -16,9 +16,13 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from .backends import resolve_backend
+from .basins import BasinHierarchy, _epsilon
 from .graph import GraphWithFaces
 from .grids import grid_boundary, grid_faces
 from .merge_tree import MergeTree
+from .metrics import (
+    _distance, _height_distribution, _indices, _pooled_profiles, _profiles, _soft_profiles,
+)
 
 __all__ = [
     "ImageFilter",
@@ -62,6 +66,143 @@ class TopologicalFilter:
     def basin_map(self, epsilon: float = 0.0):
         """Birth value of the basin each sample belongs to at threshold ``epsilon``."""
         return self._restore(self.tree.basin_map(epsilon))
+
+    def _basin_signal(self):
+        """Original sample values/layout, excluding all auxiliary vertices."""
+        raise NotImplementedError
+
+    def basin_labels(self, epsilon: float = 0.0):
+        """Integer birth-vertex IDs, even for equal births and dual filtrations.
+
+        IDs are local to this tree. Use ``basin_hierarchy().labels()`` for
+        compact row indices suitable for indexing node feature arrays.
+        """
+        signal = self._basin_signal()
+        return self.tree.basin_representatives(_epsilon(epsilon))[:signal.size].reshape(signal.shape)
+
+    def basin_hierarchy(self, epsilon: float = 0.0) -> BasinHierarchy:
+        """Attributed nested regions, reusing the already-built merge tree."""
+        return BasinHierarchy(self.tree, self._basin_signal(), epsilon=epsilon, dual=self.dual)
+
+    @property
+    def merge_index(self):
+        """Full, unpruned merge-height index; input samples must be finite.
+
+        Inputs and tree arrays must be treated as immutable after first access.
+        Dual queries use the negated filtration coordinates without restoration.
+        """
+        signal = self._basin_signal()
+        if signal.size == 0 or not np.isfinite(signal).all():
+            raise ValueError("Merge-height features require nonempty finite input samples.")
+        return self.tree.merge_index
+
+    def merge_height(self, pairs):
+        """Minimax connection heights for original-sample flat index pairs.
+
+        Input shape (..., 2), output shape (...). Values are in filtration units:
+        the diagonal is signal for primal filters and -signal for dual filters.
+        Auxiliary face/hole vertices are never accepted as sample indices.
+        """
+        pairs = _indices(pairs, self._basin_signal().size, pairs=True)
+        return self.merge_index.query(pairs)
+
+    def spatial_merge_profiles(self, anchors, *, normalize=True, chunk_size=65536):
+        """Return domain_shape + (K,) connection heights to K fixed sample anchors.
+
+        Anchors are flat integer indices. By default divide channels by sqrt(K),
+        giving a per-pixel Euclidean perturbation bound of ||f-g||_infinity.
+        Use the same anchors and domain for every image. Repeated anchors are
+        allowed; features are generally lossy. Query scratch space is chunked,
+        but the explicitly requested output occupies N*K floating-point values.
+        """
+        signal = self._basin_signal()
+        values = _profiles(self.merge_index, signal.size, anchors,
+                           normalize=normalize, chunk_size=chunk_size)
+        return values.reshape(signal.shape + (values.shape[-1],))
+
+    def soft_component_profiles(self, levels, bandwidth, *, anchors=None, chunk_size=65536):
+        """Smooth connected-area fractions with shape domain_shape + (len(levels),).
+
+        At x and t, average sigmoid((t-C(x,a))/bandwidth) over anchors a. The
+        default uses every original sample, giving a smooth area-fraction map.
+        Supplying shared fixed anchors gives an empirical approximation. Each
+        output channel is 1/(4*bandwidth)-Lipschitz in the input supremum norm
+        on a fixed domain. Levels use filtration coordinates, also for duals.
+        At exact merge heights the zero-bandwidth limit uses half weight; away
+        from those heights it recovers the connected-component fraction.
+        No full N*N matrix is constructed, though exact all-sample work is quadratic.
+        """
+        signal = self._basin_signal()
+        values = _soft_profiles(self.merge_index, signal.size, levels, bandwidth,
+                                anchors, chunk_size)
+        return values.reshape(signal.shape + (values.shape[-1],))
+
+    def _check_merge_domain(self, other):
+        if not isinstance(other, TopologicalFilter):
+            raise TypeError("Expected another image or graph filter.")
+        if self.dual != other.dual or self._basin_signal().shape != other._basin_signal().shape:
+            raise ValueError("Distances require the same sample layout and dual convention.")
+        if isinstance(self, ImageFilter) and isinstance(other, ImageFilter):
+            return
+        if isinstance(self, GraphFilter) and isinstance(other, GraphFilter):
+            def topology(graph):
+                edges = graph.dual_edges if self.dual else graph.edges
+                n = len(graph.dual_values) if self.dual else graph.n_vertices
+                # Face and hole apexes can have identical adjacency but use
+                # different value-extension rules. Their roles must also agree.
+                faces = len(graph.faces) if self.dual and not graph.is_triangulated else 0
+                return n, faces, np.unique(np.sort(edges, axis=1), axis=0)
+            n, faces_a, a = topology(self.graph)
+            m, faces_b, b = topology(other.graph)
+            if n == m and faces_a == faces_b and np.array_equal(a, b):
+                return
+        raise ValueError("Distances require identical labeled graph topology and filter family.")
+
+    def merge_height_distribution(self):
+        """Return sorted heights and integer counts for all N*N ordered sample pairs.
+
+        The diagonal is included; auxiliary vertices have zero sample mass.
+        Counts sum to N*N. This distribution forgets spatial labels and is not
+        a complete hierarchy invariant. A union sweep computes it without
+        enumerating pairs, in O(n log n) time and O(n) extra space after the
+        merge index is built. Returned arrays are independent of the tree.
+        """
+        return _height_distribution(self.merge_index, self._basin_signal().size)
+
+    def pooled_component_profiles(self, levels, bandwidth):
+        """Mean soft component-area features, one value per fixed filtration level.
+
+        Exactly equals soft_component_profiles(levels, bandwidth).mean over
+        all sample axes. Uses a weighted connection-height distribution, avoiding
+        quadratic pair enumeration. Each coordinate is 1/(4*bandwidth)-Lipschitz
+        in the input supremum norm on a fixed domain. Divide the vector by
+        sqrt(len(levels)) for the same Euclidean bound.
+
+        Pooling discards spatial location, and is invariant to graph relabeling
+        that preserves original-sample mass. This does not by itself guarantee
+        invariance to arbitrary interpolated warps or preserve every hierarchy.
+        Dual outputs and levels remain in negated filtration coordinates.
+        """
+        heights, counts = self.merge_height_distribution()
+        return _pooled_profiles(heights, counts, levels, bandwidth)
+
+    def hierarchy_distance(self, other, *, p=2, pairs=None, chunk_size=65536):
+        """Normalized Lp distance of spatially labeled merge-height matrices.
+
+        With pairs=None, averages over ALL N*N ordered pairs, including the
+        diagonal; p=infinity takes their maximum. This is a metric on full
+        labeled hierarchies, bounded by ||f-g||_infinity on a fixed graph. With
+        all original samples labeled, p=infinity equals that input norm.
+
+        Explicit pairs select a generally non-separating pseudometric. Reuse
+        the same pairs across comparisons. Uniform iid ordered pairs estimate
+        the full p-th power without bias; the p-th root need not be unbiased.
+        Arbitrary pairs carry no approximation-error guarantee. Both modes
+        stream query batches; exact all-pair work remains quadratic.
+        """
+        self._check_merge_domain(other)
+        return _distance(self.merge_index, other.merge_index, self._basin_signal().size,
+                         p=p, pairs=pairs, chunk_size=chunk_size)
 
     def diagram(self, *, reduced: bool = True) -> NDArray[np.float64]:
         """Persistence pairs with columns :data:`~topapprox.merge_tree.DIAGRAM_COLUMNS`."""
@@ -110,6 +251,9 @@ class ImageFilter(TopologicalFilter):
     def _restore(self, values: NDArray[np.float64]) -> np.ndarray:
         out = values[: self.n_cells]
         return (-out if self.dual else out).reshape(self.shape)
+
+    def _basin_signal(self):
+        return self.signal
 
 
 class GraphFilter(TopologicalFilter):
@@ -170,6 +314,9 @@ class GraphFilter(TopologicalFilter):
         out = values[: self.graph.n_vertices]
         out = -out if self.dual else out
         return out.reshape(self.shape) if self.shape is not None else out
+
+    def _basin_signal(self):
+        return self.graph.signal.reshape(self.shape) if self.shape is not None else self.graph.signal
 
     def with_dual(self, dual: bool) -> "GraphFilter":
         """The same graph and backend, filtered in the other degree."""

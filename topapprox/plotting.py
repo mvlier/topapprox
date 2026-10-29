@@ -3,16 +3,16 @@
 ``matplotlib`` and ``networkx`` are imported lazily, so the package itself only
 depends on NumPy.
 
-Basins are coloured by the **birth value** of their representative.  Parents are
-born before their children, so a sequential colour map renders the hierarchy
-directly: the colour gap between a basin and its parent is its persistence.
+Basins are coloured by the **birth value** of their representative. Parents are
+born before their children. Use ``plot_basin_features`` to display persistence
+or other attributes directly instead of birth levels.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["plot_basin_image", "plot_basin_graph", "draw_graph"]
+__all__ = ["plot_basin_image", "plot_basin_graph", "plot_basin_features", "draw_graph"]
 
 
 def _colormap(cmap):
@@ -36,6 +36,29 @@ def plot_basin_image(image_filter, epsilon: float = 0.0, *, ax=None, cmap="turbo
     image = ax.imshow(image_filter.basin_map(epsilon), cmap=cmap, **kwargs)
     ax.set_title(rf"Basin map ($\varepsilon={epsilon}$)")
     return image
+
+
+def plot_basin_features(hierarchy, values="persistence", *, mode="exclusive", ax=None,
+                       cmap="viridis", **kwargs):
+    """Display a scalar node feature or prediction on a 2-D sample domain.
+
+    ``values`` is a feature name or one scalar per compact node. Returns the
+    matplotlib image artist; add a colorbar with the feature's own units.
+    """
+    label = values if isinstance(values, str) else "Basin feature"
+    if isinstance(values, str):
+        table = hierarchy.node_features()
+        if values not in table:
+            raise ValueError(f"Unknown basin feature {values!r}.")
+        values = table[values]
+    projected = hierarchy.project(values, mode=mode)
+    if len(hierarchy.shape) != 2 or projected.ndim != 2:
+        raise ValueError("plot_basin_features expects a 2-D domain and scalar node values.")
+    ax = _axes(ax)
+    kwargs.setdefault("origin", "upper")
+    artist = ax.imshow(projected, cmap=cmap, **kwargs)
+    ax.set_title(label)
+    return artist
 
 
 def plot_basin_graph(

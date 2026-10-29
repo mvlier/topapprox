@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from ._version import __version__
 from .backends import available_backends, resolve_backend
+from .basins import BasinEnergy, BasinHierarchy
+from .features import BasinVectorizer
 from .filters import (
     GraphFilter,
     ImageFilter,
@@ -33,14 +35,19 @@ from .filters import (
 )
 from .graph import GraphWithFaces, random_graph_with_faces
 from .merge_tree import DIAGRAM_COLUMNS, MergeTree
-from .plotting import draw_graph, plot_basin_graph, plot_basin_image
+from .metrics import MergeHeightIndex
+from .plotting import draw_graph, plot_basin_features, plot_basin_graph, plot_basin_image
 
 __all__ = [
+    "BasinEnergy",
+    "BasinHierarchy",
+    "BasinVectorizer",
     "DIAGRAM_COLUMNS",
     "GraphFilter",
     "GraphWithFaces",
     "ImageFilter",
     "MergeTree",
+    "MergeHeightIndex",
     "TopologicalFilter",
     "__version__",
     "available_backends",
@@ -48,6 +55,7 @@ __all__ = [
     "low_pers_filter",
     "persistence_diagram",
     "plot_basin_graph",
+    "plot_basin_features",
     "plot_basin_image",
     "random_graph_with_faces",
     "resolve_backend",
