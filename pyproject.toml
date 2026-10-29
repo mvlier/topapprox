@@ -50,6 +50,14 @@ numba = [
 test = [
     "pytest>=8.2",
 ]
+demo = [
+    "matplotlib>=3.8",
+    "scikit-learn>=1.3",
+    "nbformat>=5.10",
+    "nbclient>=0.10",
+    "nbconvert>=7",
+    "ipykernel>=6",
+]
 dev = [
     "build>=1.2.2",
     "cibuildwheel>=2.21",

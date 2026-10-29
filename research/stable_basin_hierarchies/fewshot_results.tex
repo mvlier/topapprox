@@ -1,0 +1,12 @@
+\begin{center}\small\begin{tabular}{lrrr}\toprule
+Bent-layout descriptor & 1 / class & 4 / class & 16 / class\\\midrule
+Raw + linear & 50.12 & 50.29 & 49.94\\
+Raw + RBF & 49.67 & 49.80 & 50.16\\
+Registered raw + RBF & 62.29 & 80.39 & 87.25\\
+Histogram + linear & 50.00 & 50.00 & 50.00\\
+PD + linear & 50.00 & 50.00 & 50.00\\
+Pooled hierarchy + linear & 50.78 & 89.84 & 99.96\\
+\bottomrule\end{tabular}\end{center}
+Entries are mean test accuracy in percent over 20 training draws, on 256 fixed test images.
+On the straight-layout task at four labels per class, pooled hierarchy, raw RBF, and registered raw RBF obtain 92.30\%, 50.47\%, and 100.00\%, respectively.
+On digits at four labels per class, raw linear, spatial anchors, spatial soft area, and pooled hierarchy obtain 87.46\%, 85.54\%, 83.92\%, and 48.29\%, respectively.

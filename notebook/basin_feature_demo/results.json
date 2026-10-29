@@ -1,0 +1,460 @@
+{
+  "seed": 20261007,
+  "versions": {
+    "python": "3.13.11",
+    "numpy": "2.5.2",
+    "matplotlib": "3.11.1",
+    "sklearn": "1.8.0",
+    "topapprox_reported": "0.2.1",
+    "topapprox_source": "working tree; see code_sha256",
+    "backends": [
+      "python",
+      "cpp"
+    ]
+  },
+  "protocol": {
+    "context_pairs": 80,
+    "noise_levels": [
+      0.0,
+      0.05,
+      0.15,
+      0.3
+    ],
+    "context_epsilon_per_contrast": 0.75,
+    "digit_epsilon": 0.0625,
+    "digit_profile_epsilons": [
+      0.0625,
+      0.25,
+      0.5
+    ],
+    "logistic_C": 1.0,
+    "scaling": "training-only",
+    "group_split": "synthetic pairs kept together",
+    "digit_split": "60 train / 30 test per class; no writer IDs"
+  },
+  "context_audit": {
+    "verified_pairs": 80,
+    "max_weighted_profile_error": 6.821210263296962e-13
+  },
+  "context_summary": [
+    {
+      "method": "PD moments",
+      "dimensions": 11,
+      "correct": 24,
+      "test_count": 48,
+      "accuracy": 0.5,
+      "train_accuracy": 0.5
+    },
+    {
+      "method": "Depth/height profiles",
+      "dimensions": 72,
+      "correct": 24,
+      "test_count": 48,
+      "accuracy": 0.5,
+      "train_accuracy": 0.5
+    },
+    {
+      "method": "Node moments",
+      "dimensions": 6,
+      "correct": 24,
+      "test_count": 48,
+      "accuracy": 0.5,
+      "train_accuracy": 0.5
+    },
+    {
+      "method": "Relations",
+      "dimensions": 114,
+      "correct": 48,
+      "test_count": 48,
+      "accuracy": 1.0,
+      "train_accuracy": 1.0
+    },
+    {
+      "method": "Split energy",
+      "dimensions": 14,
+      "correct": 48,
+      "test_count": 48,
+      "accuracy": 1.0,
+      "train_accuracy": 1.0
+    }
+  ],
+  "context_noise": [
+    {
+      "method": "PD moments",
+      "sigma": 0.0,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Depth/height profiles",
+      "sigma": 0.0,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Node moments",
+      "sigma": 0.0,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Relations",
+      "sigma": 0.0,
+      "accuracy": 1.0,
+      "test_count": 48
+    },
+    {
+      "method": "Split energy",
+      "sigma": 0.0,
+      "accuracy": 1.0,
+      "test_count": 48
+    },
+    {
+      "method": "PD moments",
+      "sigma": 0.05,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Depth/height profiles",
+      "sigma": 0.05,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Node moments",
+      "sigma": 0.05,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Relations",
+      "sigma": 0.05,
+      "accuracy": 1.0,
+      "test_count": 48
+    },
+    {
+      "method": "Split energy",
+      "sigma": 0.05,
+      "accuracy": 1.0,
+      "test_count": 48
+    },
+    {
+      "method": "PD moments",
+      "sigma": 0.15,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Depth/height profiles",
+      "sigma": 0.15,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Node moments",
+      "sigma": 0.15,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Relations",
+      "sigma": 0.15,
+      "accuracy": 0.9791666666666666,
+      "test_count": 48
+    },
+    {
+      "method": "Split energy",
+      "sigma": 0.15,
+      "accuracy": 0.9791666666666666,
+      "test_count": 48
+    },
+    {
+      "method": "PD moments",
+      "sigma": 0.3,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Depth/height profiles",
+      "sigma": 0.3,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Node moments",
+      "sigma": 0.3,
+      "accuracy": 0.5,
+      "test_count": 48
+    },
+    {
+      "method": "Relations",
+      "sigma": 0.3,
+      "accuracy": 0.4583333333333333,
+      "test_count": 48
+    },
+    {
+      "method": "Split energy",
+      "sigma": 0.3,
+      "accuracy": 0.9166666666666666,
+      "test_count": 48
+    }
+  ],
+  "digit_summary": [
+    {
+      "method": "PD moments",
+      "dimensions": 22,
+      "correct": 71,
+      "test_count": 120,
+      "accuracy": 0.5916666666666667,
+      "train_accuracy": 0.6208333333333333,
+      "confusion": [
+        [
+          24,
+          1,
+          0,
+          5
+        ],
+        [
+          7,
+          13,
+          3,
+          7
+        ],
+        [
+          3,
+          6,
+          17,
+          4
+        ],
+        [
+          6,
+          2,
+          5,
+          17
+        ]
+      ]
+    },
+    {
+      "method": "Depth/height profiles",
+      "dimensions": 144,
+      "correct": 75,
+      "test_count": 120,
+      "accuracy": 0.625,
+      "train_accuracy": 0.7541666666666667,
+      "confusion": [
+        [
+          28,
+          2,
+          0,
+          0
+        ],
+        [
+          0,
+          18,
+          4,
+          8
+        ],
+        [
+          0,
+          4,
+          16,
+          10
+        ],
+        [
+          0,
+          7,
+          10,
+          13
+        ]
+      ]
+    },
+    {
+      "method": "Node moments",
+      "dimensions": 12,
+      "correct": 68,
+      "test_count": 120,
+      "accuracy": 0.5666666666666667,
+      "train_accuracy": 0.625,
+      "confusion": [
+        [
+          30,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          14,
+          8,
+          8
+        ],
+        [
+          0,
+          12,
+          11,
+          7
+        ],
+        [
+          0,
+          4,
+          13,
+          13
+        ]
+      ]
+    },
+    {
+      "method": "Relations",
+      "dimensions": 228,
+      "correct": 65,
+      "test_count": 120,
+      "accuracy": 0.5416666666666666,
+      "train_accuracy": 0.7916666666666666,
+      "confusion": [
+        [
+          29,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          13,
+          7,
+          10
+        ],
+        [
+          0,
+          9,
+          10,
+          11
+        ],
+        [
+          0,
+          6,
+          11,
+          13
+        ]
+      ]
+    },
+    {
+      "method": "Split energy",
+      "dimensions": 28,
+      "correct": 73,
+      "test_count": 120,
+      "accuracy": 0.6083333333333333,
+      "train_accuracy": 0.6708333333333333,
+      "confusion": [
+        [
+          29,
+          0,
+          1,
+          0
+        ],
+        [
+          0,
+          18,
+          7,
+          5
+        ],
+        [
+          0,
+          6,
+          18,
+          6
+        ],
+        [
+          0,
+          18,
+          4,
+          8
+        ]
+      ]
+    },
+    {
+      "method": "Spatial basin profiles",
+      "dimensions": 1152,
+      "correct": 108,
+      "test_count": 120,
+      "accuracy": 0.9,
+      "train_accuracy": 1.0,
+      "confusion": [
+        [
+          30,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          27,
+          1,
+          2
+        ],
+        [
+          0,
+          0,
+          27,
+          3
+        ],
+        [
+          0,
+          1,
+          5,
+          24
+        ]
+      ]
+    },
+    {
+      "method": "Raw pixels",
+      "dimensions": 64,
+      "correct": 119,
+      "test_count": 120,
+      "accuracy": 0.9916666666666667,
+      "train_accuracy": 1.0,
+      "confusion": [
+        [
+          30,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          30,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          30,
+          0
+        ],
+        [
+          0,
+          0,
+          1,
+          29
+        ]
+      ]
+    }
+  ],
+  "code_sha256": {
+    "topapprox/__init__.py": "7cdff22409d9ae339ce7547ce5c381bfc0cf5f37212ab1ee1d6d5b55bae3bd66",
+    "topapprox/_reduce_cpp.cpp": "64fc69e23794771fafde57416b7f68bb08806fac5fb0f3ca66ba5f714ce2f188",
+    "topapprox/_reduce_numba.py": "25abb3dfd321caa7147a030140371e0e42af1c7d9cd34f2b49da6b1a422fced6",
+    "topapprox/_reduce_python.py": "ee6780d306eb143c3f1a4bca7e625fc1e3cc8ccc5944ed124532dc6fbe221be3",
+    "topapprox/_version.py": "8a2c4c088c8745a6f2fa517ef27f9be482c437042228441b3554d45c0f03423b",
+    "topapprox/backends.py": "4673ba59d8b255e1e983a378b28c630208a501a29a5a840858f932bbbdef9ad6",
+    "topapprox/basins.py": "0b6338e0fc7d2eb004ccdb44a3e58b58998cc09ed121265bb2233b9789b1d99c",
+    "topapprox/features.py": "91898a56ad6a48207348f43e99921131130aa783841214192818d34b52f344dc",
+    "topapprox/filters.py": "459ff966f1e76edd0cedc9557360ef8a8e46d170f221f7d37ef8c86652fbbdce",
+    "topapprox/graph.py": "8abecc78c1193e86229cc5c690b8030a3cc9967f36c7c13190980ecb8a79d304",
+    "topapprox/grids.py": "22b075810395cd0eda57a0f28898f377be82885579950194b1d9a2f6726329d0",
+    "topapprox/merge_tree.py": "4e65688ac86048b66974fa981f0310e04c0e6e20758a82a8b1fdf07a69198f2c",
+    "topapprox/plotting.py": "1b7dd33b248f5a4ace52f34beb93beb5a7514921a7370742c136270bc88480cf",
+    "pyproject.toml": "1ab82a592343eeaa3928368edbf3b5a93765ede89767c478f969ab8d9e461060",
+    "examples/basin_features_demo.py": "aa3484e3766644565d146f1844e7692a9920852dd5e726f3159003005a78e4e9"
+  }
+}

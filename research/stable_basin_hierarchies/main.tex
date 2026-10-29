@@ -1,0 +1,428 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{graphicx,booktabs,array}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!55!black,urlcolor=blue!55!black,citecolor=blue!55!black]{hyperref}
+\usepackage{microtype}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{remark}[theorem]{Remark}
+\newcommand{\R}{\mathbb R}
+\newcommand{\C}{C}
+\newcommand{\norm}[1]{\left\lVert#1\right\rVert}
+\newcommand{\sigmoid}{\operatorname{sigm}}
+\newcommand{\rms}{\operatorname{RMS}}
+\title{Stable Spatial Features of Basin Hierarchies\\
+\large Definitions, proofs, implementation, and illustrative experiments}
+\author{Research working note for \texttt{topapprox}}
+\date{29 October 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+An elder-rule basin hierarchy is convenient for extracting nested image regions,
+but its discrete parent relation and death-time supports can jump under
+arbitrarily small intensity perturbations. We compare full, spatially labeled
+component hierarchies through minimax connection heights. On a fixed finite
+graph, normalized cophenetic distances and fixed-anchor feature maps are
+Lipschitz with respect to the input supremum norm. Logistic averages give
+smooth connected-area features with an explicit bandwidth-dependent bound.
+The note separates exact metrics from compressed pseudometrics, verifies a
+counterexample to continuity of the existing basin representation, and records
+an implementation and reproducible small experiments. The stability framework
+is an application of established merge-tree theory, not a claim of a new
+general stability theorem.
+\end{abstract}
+\tableofcontents
+
+\section{Scope and relation to existing work}
+The intended object is an image with a fixed spatial sampling domain. Its
+hierarchy records connected sublevel regions together with their positions.
+Comparing only a persistence diagram loses relationships between regions;
+comparing only an unlabeled tree loses its placement in the image.
+Interleaving stability for merge trees was established by
+Morozov, Beketayev, and Weber~\cite{morozov}. Labeled merge trees admit a
+cophenetic (ultra-matrix) representation~\cite{gasparovic}. We specialize that
+representation to labels at original image samples, and make its computational
+and learning implications explicit.
+
+Our finite-$p$ norm on matrix entries is \emph{not} the universal
+$\ell^p$ metric of Cardona et al.~\cite{cardona}. In particular, the input bound
+proved below is an $\ell^\infty$ bound. Decorated merge trees~\cite{curry}
+provide a broader setting for combining component and homological information;
+their results do not automatically establish stability for arbitrary
+death-time masks, centroids, or node statistics.
+
+Throughout the main results, $G=(V,E)$ is a finite connected undirected graph,
+$N=|V|$, and $f:V\to\R$ is finite. A vertex enters at height $f(x)$ and an edge
+$\{x,y\}$ enters at $\max(f(x),f(y))$. Image shape, adjacency, label
+correspondence, and filtration polarity remain fixed. These assumptions cover
+bounded intensity perturbations, not an unspecified change of registration,
+sampling resolution, or boundary convention.
+
+\section{A discontinuity in the elder-rule representation}
+The stored \texttt{MergeTree} is an elder-rule union tree. Its root represents
+the surviving oldest minimum, and an edge records absorption into that older
+component. The \texttt{BasinHierarchy} view retains selected branches and the
+regions they contain just before absorption. This representation differs from
+the geometric merge-event tree, in which internal nodes represent mergers.
+
+On the five-vertex path, for $0<\eta<1$, set
+\[
+ f_\eta=(0,2,1,3,\eta),\qquad
+ g_\eta=(\eta,2,1,3,0).
+\]
+The input supremum distance is $\eta$. Both finite diagrams contain
+$(1,2)$ and $(\eta,3)$. Call the branch with pair $(\eta,3)$ branch $A$,
+and the branch with pair $(1,2)$ branch $B$.
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Quantity & $f_\eta$ & $g_\eta$\\
+\midrule
+Elder parent relation & root has children $A,B$ & root--$A$--$B$\\
+Area of $A$ & $1$ & $3$\\
+Area of $B$ & $1$ & $1$\\
+Maximum retained depth & $1$ & $2$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Thus these combinatorial and area summaries fail to be continuous as
+$\eta\downarrow0$. The lifetimes are $1$ and $3-\eta$, so deleting only
+short-lived branches does not repair this example. A deterministic tie rule
+makes computation reproducible but cannot remove the jump.
+\begin{figure}[htbp]
+ \centering\includegraphics[width=\linewidth]{images/elder_flip.pdf}
+ \caption{A small perturbation changes the elder-rule branch representation.
+ The plotted value of $\eta$ is stated in the figure; the limiting argument
+ applies to every $0<\eta<1$.}
+\end{figure}
+
+\section{Connection heights and a genuine metric}
+\begin{definition}
+For $x,y\in V$, let
+\[
+ \C_f(x,y)=\min_{\gamma:x\leadsto y}\max_{z\in\gamma} f(z),
+ \qquad \C_f(x,x)=f(x).
+\]
+The minimum can be restricted to simple graph paths. Let $H_f$ be the entire
+family of connected sublevel components with their sample labels and heights.
+Representations of the same labeled component family are identified.
+\end{definition}
+The diagonal determines which vertices are active at level $t$.
+Among active vertices, $x$ and $y$ are in the same component exactly when
+$\C_f(x,y)\le t$. Consequently $\C_f$ determines $H_f$, including its spatial
+supports. It is symmetric, satisfies
+$\C_f(x,x)\le\C_f(x,y)$, and obeys
+\[
+ \C_f(x,y)\le\max\{\C_f(x,z),\C_f(z,y)\}.
+\]
+The last inequality follows by concatenating paths through $z$. This is a
+relaxed ultrametric: diagonal entries need not be zero and values need not be
+positive.
+
+\begin{definition}
+For $1\le p<\infty$, define
+\[
+ d_p(H_f,H_g)=
+ \left(\frac1{N^2}\sum_{x,y\in V}|\C_f(x,y)-\C_g(x,y)|^p\right)^{1/p};
+ \qquad
+ d_\infty(H_f,H_g)=\max_{x,y}|\C_f(x,y)-\C_g(x,y)|.
+\]
+All ordered pairs, including the diagonal, are included.
+\end{definition}
+
+\begin{theorem}[Metric and intensity stability]\label{thm:main}
+These functions are metrics on the labeled hierarchies just defined, and
+\[
+ d_p(H_f,H_g)\le \norm{f-g}_\infty,\qquad 1\le p\le\infty.
+\]
+Moreover $d_\infty(H_f,H_g)=\norm{f-g}_\infty$.
+\end{theorem}
+\begin{proof}
+Write $\delta=\norm{f-g}_\infty$. Every path satisfies
+$\max_\gamma f\le\max_\gamma g+\delta$. Minimizing over paths gives
+$\C_f(x,y)\le\C_g(x,y)+\delta$. Interchanging $f$ and $g$ yields
+$|\C_f(x,y)-\C_g(x,y)|\le\delta$. The normalized norms give the bound.
+Nonnegativity and symmetry are immediate; Minkowski's inequality gives the
+triangle inequality. A zero distance implies equality of all matrix entries,
+hence equality of the entire labeled component family. Conversely the same
+family gives the same matrix. Finally the diagonal gives
+$d_\infty\ge\max_x|f(x)-g(x)|=\delta$.
+\end{proof}
+
+The argument allows ties and plateaus and makes no genericity or critical-point
+separation assumption. On a fixed graph, labeling every original sample also
+means that $\C_f$ retains \emph{all} original intensities on its diagonal.
+The full matrix is therefore a redundant representation, not a compressed
+topological summary. Finite-$p$ norms change how differences are weighted:
+a merger affecting many sample pairs has a larger contribution.
+For $p=2$, if $r=\rms_x(f(x)-g(x))$, then
+\[
+ \frac{r}{\sqrt N}\le d_2(H_f,H_g)\le\norm{f-g}_\infty.
+\]
+There is no dimension-independent lower comparison with $r$ of constant one.
+
+For the elder-flip example only two diagonal entries change, hence
+\[
+ d_2(H_{f_\eta},H_{g_\eta})=\frac{\sqrt2}{5}\eta.
+\]
+\begin{figure}[htbp]
+ \centering\includegraphics[width=.9\linewidth]{images/metric_scaling.pdf}
+ \caption{The exact distance decreases linearly in the perturbation, while
+ the elder-rule area and depth differences persist. These are distinct units;
+ the panels do not place area and intensity errors on one axis.}
+\end{figure}
+
+\subsection{What the theorem does not imply}
+A perturbation supported on a small bottleneck can change many pairwise
+connection heights. For $N=2m+1$, put a value $1$ at the center of a path and
+zero elsewhere, and lower only that value by $\delta\in(0,1)$.
+There are $2m^2+4m+1$ affected ordered pairs, so
+\[
+ \rms(f-g)=\frac{\delta}{\sqrt N},\qquad
+ d_2(H_f,H_g)=\frac{\delta}{N}\sqrt{2m^2+4m+1}.
+\]
+The latter tends to $\delta/\sqrt2$. Thus an input RMS bound with constant
+one is false. Gaussian noise is unbounded; a supremum bound for such noise
+must use the realized maximum or a separately justified probabilistic bound.
+Our experiments use explicitly bounded noise.
+
+\section{Stable spatial features and compression}
+\subsection{Fixed anchors}
+Choose original-sample anchors $a_1,\ldots,a_K$, shared across all images.
+Repeated anchors are allowed and represent multiplicities. Define
+\[
+ \Phi_f(x)=\frac1{\sqrt K}
+   \big(\C_f(x,a_1),\ldots,\C_f(x,a_K)\big).
+\]
+\begin{corollary}\label{cor:anchors}
+For each $x$, $\norm{\Phi_f(x)-\Phi_g(x)}_2\le\delta$.
+The flattened feature divided by $\sqrt N$ also has Euclidean perturbation
+at most $\delta$.
+\end{corollary}
+\begin{proof}
+Each of the $K$ unnormalized differences is at most $\delta$.
+Square, sum and normalize; repeat the argument over $N$ sample locations.
+\end{proof}
+An image-dependent landmark selection need not be continuous and is not
+covered. Even fixed anchors may discard information: in the five-point
+example, anchors $\{1,2,3\}$ in zero-based indexing miss both changing diagonal
+entries, and the entire anchor maps are identical for $f_\eta$ and $g_\eta$.
+Distances after this compression are generally pseudometrics.
+
+\subsection{Smooth component-area profiles}
+Let $\sigmoid(u)=(1+e^{-u})^{-1}$ and let $h>0$. Set
+\[
+ S_{f,t,h}(x)=\frac1N\sum_{y\in V}
+   \sigmoid\left(\frac{t-\C_f(x,y)}{h}\right).
+\]
+This has an interpretation as a smooth connected-area fraction.
+As $h\downarrow0$, away from all connection heights at $t$, it converges to
+the area fraction of the component containing $x$, or zero when $x$ is
+inactive. At equality the logistic limit has weight $1/2$; it is not exactly
+the closed-sublevel indicator at a critical value.
+\begin{proposition}\label{prop:soft}
+For every fixed $t,h$,
+\[
+ \norm{S_{f,t,h}-S_{g,t,h}}_\infty\le\frac{\delta}{4h}.
+\]
+The same bound holds for an average over shared fixed anchors instead of all
+vertices, or fixed nonnegative row weights summing to one.
+\end{proposition}
+\begin{proof}
+The derivative of the logistic sigmoid is at most $1/4$.
+Apply the mean-value theorem to each summand and then average.
+\end{proof}
+Averaging over anchors estimates a different empirical mass unless the
+sampling scheme justifies approximation to uniform area. The bound describes
+perturbation stability, not that approximation error. Smaller bandwidth
+resolves sharper merger events but worsens the Lipschitz constant.
+The module implements uniform full-sample and uniform anchor averages; general
+spatial weights are a proposed extension.
+
+\subsection{Shared sampled pairs}
+For fixed ordered pairs $(x_r,y_r)$, $r=1,\ldots,Q$, the vector
+$\Psi_f=Q^{-1/2}(\C_f(x_r,y_r))_r$ is also $1$-Lipschitz.
+It generally induces a pseudometric. If pairs are iid uniform on $V^2$,
+$\widehat d_2^2=Q^{-1}\sum_r|\C_f(x_r,y_r)-\C_g(x_r,y_r)|^2$
+is unbiased for $d_2^2$; its square root need not be unbiased.
+If all differences are bounded by $B$, Hoeffding's inequality gives
+\[
+ \Pr\left\{\big|\widehat d_2^2-d_2^2\big|>
+ B^2\sqrt{\frac{\log(2/\alpha)}{2Q}}\right\}\le\alpha.
+\]
+This statement is for fixed images and iid pairs, with no adaptive reuse of
+the estimate to select the images. Arbitrary deterministic subsets have no
+such guarantee.
+
+A fixed linear readout of a normalized stable vector has Lipschitz constant
+at most its operator norm. Standardization, feature selection, learned
+classifiers, and adaptive thresholds require their own analysis. Stability
+of the descriptor alone does not imply robust or accurate classification.
+
+\section{Implementation in \texttt{topapprox}}
+\subsection{Recovering connection heights from the stored tree}
+For a non-root vertex $v$ in the unpruned elder-rule tree, weight the edge
+$(v,\mathrm{parent}(v))$ by its death level, obtained from
+\texttt{linking\_vertex}. The root has no incoming edge.
+Then
+\[
+ \C_f(x,y)=
+ \max\left\{f(x),f(y),\max_{e\in P_T(x,y)}w(e)\right\},
+\]
+with the empty edge maximum set to $-\infty$.
+To justify the formula, process the original graph in filtration order.
+Whenever components join, the reducer adds edges from the absorbed
+representatives to the surviving representative at precisely the current
+height. At every completed height, these union edges have exactly the same
+connected-component partition as the original graph. The minimum connecting
+height is therefore the maximum weight on the unique union-tree path,
+including endpoint birth levels. At tied heights, the partition after all
+same-height edges is independent of the tie order.
+In particular, taking the \emph{birth of the elder-tree LCA} is incorrect.
+
+The new \texttt{MergeHeightIndex} snapshots parent, birth, and death arrays.
+Binary lifting stores ancestors and maxima along paths of lengths $2^k$.
+It first equalizes endpoint depths, then lifts both endpoints to their LCA
+while accumulating maxima. With $n$ full-tree vertices and depth $H$,
+preprocessing and storage cost $O(n\log(H+1))$; $Q$ pair queries cost
+$O(Q\log(H+1))$. The index is cached; inputs and tree arrays must be treated
+as immutable after construction.
+
+\subsection{Public interface and computational limits}
+\begin{center}\small
+\begin{tabular}{p{.40\linewidth}p{.52\linewidth}}
+\toprule
+Filter method & Meaning\\
+\midrule
+\texttt{merge\_height(pairs)} & Connection heights for original flat sample indices.\\
+\texttt{hierarchy\_distance(other, p=2)} & Exact normalized norm over all ordered pairs, diagonal included.\\
+\texttt{hierarchy\_distance(other, pairs=...)} & Shared-pair pseudometric / sampling estimate.\\
+\texttt{spatial\_merge\_profiles(anchors)} & Per-sample anchor channels, divided by $\sqrt K$ by default.\\
+\texttt{soft\_component\_profiles(levels, h)} & Smooth uniform connected-area fractions; optional anchors.\\
+\bottomrule
+\end{tabular}
+\end{center}
+The query scratch arrays are chunked. Exact distance and full-area evaluation
+still require quadratic work, although they do not allocate a full $N^2$
+matrix. Explicitly requested anchor maps allocate their $NK$ output values.
+Low-level \texttt{MergeTree.merge\_height} uses full-tree indices, whereas filter
+methods reject auxiliary vertices as query samples.
+Domains must agree in layout, polarity and labeled graph topology; disconnected
+domains are rejected rather than silently assigning finite cross-component
+distances. Empty pair queries are supported, but an empty sampled distance
+is undefined and rejected.
+
+\subsection{Dual filtration and graph faces}
+Dual outputs remain in negated filtration coordinates: their original-sample
+diagonal is $-f(x)$, and levels for soft features must use the same convention.
+No display-oriented sign restoration is applied. A common point at infinity
+is born at $-\infty$ and excluded from the sample labels. A path with finite
+endpoints still has a finite connection height. For graph faces, auxiliary
+values are negatives of face maxima, a $1$-Lipschitz extension of the original
+values; hole apex values are fixed at $-\infty$. The same proof therefore
+applies on identical extended topology. Joint primal/dual distance
+$\big((d_{p,0}^p+d_{p,1}^p)/2\big)^{1/p}$ retains the same bound
+(with a maximum for $p=\infty$). In three dimensions the implemented dual
+encodes the top-degree cavity view, not general $H_1$ information.
+
+\section{Reproducible illustrations}\label{sec:experiments}
+The companion notebook is
+\texttt{notebook/Stable\_Basin\_Hierarchies.ipynb}; reusable experiment code is
+\texttt{examples/stable\_basin\_demo.py}. All generated examples are explicitly
+synthetic. Fixed seeds, sample indices, train/test splits, realized errors,
+feature dimensions and source hashes accompany the saved outputs.
+
+The illustrations cover: the elder flip; linear distance scaling; a
+two-well image and spatial anchor maps; bounded-noise tests of exact distances,
+anchor maps and soft-area maps; a single-pixel bottleneck; shared-pair sampling;
+and a small classification check on bundled handwritten digits.
+Numerical checks support implementation correctness; the stability guarantee
+comes from Theorem~\ref{thm:main}, not from the finite noise sample.
+\input{results.tex}
+
+\begin{figure}[htbp]
+ \centering\includegraphics[width=\linewidth]{images/spatial_profiles.pdf}
+ \caption{Connection-height and smooth connected-area maps preserve image
+ coordinates. Anchors and all feature parameters are fixed.}
+\end{figure}
+\begin{figure}[htbp]
+ \centering\includegraphics[width=\linewidth]{images/noise_bounds.pdf}
+ \caption{Measured errors under bounded perturbations against the analytic
+ bounds. Shaded ranges summarize a finite set of noise realizations, not
+ confidence intervals.}
+\end{figure}
+\begin{figure}[htbp]
+ \centering\includegraphics[width=.9\linewidth]{images/bottleneck.pdf}
+ \caption{A local bottleneck shows why the proved input norm is the supremum
+ norm. A constant-one input RMS stability claim is false.}
+\end{figure}
+\begin{figure}[htbp]
+ \centering\includegraphics[width=\linewidth]{images/digit_comparison.pdf}
+ \caption{Exploratory digit comparison. The stable and existing spatial
+ hierarchy descriptors have the same dimension. Descriptor stability does not
+ constitute a robustness certificate for the standardized classifier.}
+\end{figure}
+\clearpage
+
+\input{fewshot.tex}
+
+\section{Research agenda and limits}
+The immediate research question is how much task-relevant information is
+preserved by a computationally small stable spatial descriptor.
+The exact full representation provides a reference metric, not a claim of
+compression or predictive advantage.
+\begin{enumerate}
+\item Compare fixed anchor grids, shared random pairs and spatially weighted
+soft-area maps under a held-out validation protocol. Separate approximation
+error, perturbation error and predictive error.
+\item Compare features at equal dimension and under identical data splits.
+Use independent specimens or acquisition sessions as split units for real
+scientific images; a random crop split may leak information.
+\item Analyze registration explicitly. For a finite group of graph
+automorphisms preserving uniform mass, minimizing $d_p$ over the group gives
+a metric on its orbits, with the corresponding best-aligned supremum bound.
+Arbitrary interpolated warps are not covered by this statement.
+\item Keep elder-rule masks as an interpretable diagnostic view, while using
+connection heights for stability claims. Do not attach the theorem to the
+existing relation/area vectorizer without additional assumptions.
+\item Investigate adaptive landmark selection only with a separate stability
+argument. Fixed learned projection matrices can be controlled by their
+operator norm; changing the feature extraction rule requires more work.
+\end{enumerate}
+The present implementation does not optimize an unlabeled interleaving,
+Gromov--Wasserstein alignment, or the universal $\ell^p$ metric. It does not
+claim rotation invariance, generalization to unseen writers, or superiority
+over raw image features.
+
+\begin{thebibliography}{9}
+\bibitem{morozov}
+D. Morozov, K. Beketayev, and G. Weber.
+\emph{Interleaving Distance between Merge Trees}.
+Presented at TopoInVis, 2013.
+\url{https://mrzv.org/publications/interleaving-distance-merge-trees/}.
+\bibitem{gasparovic}
+E. Gasparovic, E. Munch, S. Oudot, K. Turner, B. Wang, and Y. Wang.
+\emph{Intrinsic Interleaving Distance for Merge Trees}.
+arXiv:1908.00063, version 2, 2022.
+\url{https://arxiv.org/abs/1908.00063}.
+\bibitem{cardona}
+R. Cardona, J. Curry, T. Lam, and M. Lesnick.
+\emph{The Universal $\ell^p$-Metric on Merge Trees}.
+arXiv:2112.12165, version 2, 2022.
+\url{https://arxiv.org/abs/2112.12165}.
+\bibitem{curry}
+J. Curry, H. Hang, W. Mio, T. Needham, and O. B. Okutan.
+\emph{Decorated Merge Trees for Persistent Topology}.
+arXiv:2103.15804, version 5, 2021.
+\url{https://arxiv.org/abs/2103.15804}.
+\bibitem{digits}
+Scikit-learn documentation, \texttt{load\_digits}.
+Bundled UCI optical-recognition digits, $8\times8$ images.
+\url{https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_digits.html}.
+\end{thebibliography}
+\end{document}

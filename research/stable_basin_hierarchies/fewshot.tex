@@ -1,0 +1,114 @@
+\section{Few labels, nuisance variation, and merger order}
+Reducing the number of labels does not, by itself, imply an advantage over
+raw pixels. A deterministic hierarchy descriptor contains no information
+absent from the image. Its potential advantage is the prior encoded by the
+representation: which geometric variation is discarded, and which
+connectivity relations become accessible to a small fitted model.
+
+\subsection{A stable pooled descriptor with a fast exact algorithm}
+Average the spatial soft-area map over its sample locations:
+\[
+ P_{f,t,h}=\frac{1}{N}\sum_x S_{f,t,h}(x)
+ =\frac{1}{N^2}\sum_{x,y}
+   \sigmoid\left(\frac{t-\C_f(x,y)}{h}\right).
+\]
+By Proposition~\ref{prop:soft},
+$|P_{f,t,h}-P_{g,t,h}|\le\norm{f-g}_\infty/(4h)$.
+For $L$ fixed levels, divide the vector by $\sqrt L$ for the same Euclidean
+bound. These statements precede data-dependent standardization and learning.
+Away from critical levels, the limit as $h\downarrow0$ is
+\[
+ \sum_{K\in\pi_0(G_{\le t})}\left(\frac{|K|}{N}\right)^2.
+\]
+This statistic distinguishes merger component masses even when persistence
+birth/death pairs coincide. It is invariant under sample-mass-preserving
+graph relabelings, but loses spatial labels and is not a complete hierarchy
+invariant. It supplies no blanket invariance theorem for interpolated warps.
+The spatial maps still identify which image regions contribute.
+
+The new \texttt{merge\_height\_distribution()} computes the exact histogram of
+all ordered sample-pair connection heights. Sweep the weighted tree edges
+in increasing height. A union of components containing $a$ and $b$ original
+samples contributes $2ab$ pairs. Add one diagonal event at each sample birth;
+auxiliary vertices have zero mass. At every threshold these counts agree
+with the thresholded pair matrix, which proves the construction. The counts
+sum to $N^2$, including for dual trees. After index construction this takes
+$O(n\log n)$ time and $O(n)$ additional storage. Evaluating $L$ logistic
+averages on $U$ unique heights costs $O(LU)$.
+The public \texttt{pooled\_component\_profiles(levels, bandwidth)} implements
+these averages without quadratic pair enumeration.
+
+\subsection{A controlled task beyond a persistence diagram}
+The synthetic image contains four $3\times3$ low regions connected along a
+path by three bridges of three pixels each. The levels are independently
+jittered within $[.275,.325]$, $[.475,.525]$, and $[.675,.725]$; all four
+regions share a birth value in $[.08,.12]$. The background is one.
+One class assigns bridge heights in order $(a,c,b)$ and the other in order
+$(a,b,c)$. At $t=.6$, component sizes are $(21,21)$ versus $(33,9)$.
+Both classes have exactly the same sorted pixel intensities, positive finite
+$H_0$ birth/death pairs, and essential birth. Matching these summaries is
+checked for every generated pair. The difference in the limiting pooled
+descriptor at this threshold is $(1170-882)/1024^2$.
+
+Each paired specimen uses common intensity jitter, translation, reflection,
+and quarter-turn rotation on a $32\times32$ canvas. A straight layout serves
+as a registration control. An additional bent layout chooses two successive
+turns from $\{-90,0,90\}$ degrees, excluding the straight pair, preserving
+all region and bridge sizes. No interpolation is used. Invariance to these
+bends is a property of this generator's component masses, not a general
+geometric stability theorem.
+
+For each task there are 64 paired training specimens and 128 independently
+generated paired test specimens (256 test images). At $k$ shots per class,
+select $k$ paired training specimens, hence $2k$ labels. For each of 20 draws,
+subsets at $k=1,2,4,8,16,32$ are nested and shared by every method. Test
+specimens are fixed and disjoint at the generating-specimen level.
+Displayed bands are the 10th--90th percentiles over training draws; they are
+not confidence intervals for new populations.
+
+Raw pixels are compared with both logistic regression and an RBF SVM.
+A stronger raw-pixel control crops the foreground at the known threshold
+$.9$, centers it in a $21\times21$ frame, and chooses the lexicographically
+smallest of eight square symmetries. This label-blind, task-specific
+registration uses no latent generating coordinates. Histogram, sorted
+finite-diagram, and pooled-hierarchy features use logistic regression.
+The hierarchy vector has 15 fixed levels between $.15$ and $.85$, with
+bandwidth $.04$. All models use training-only standardization, $C=1$, and
+the SVM uses \texttt{gamma="scale"}. There is no hyperparameter search.
+Identical histogram and diagram vectors within every test pair force any
+deterministic classifier on those representations to obtain exactly 50\%.
+
+\subsection{Observed results and scope}
+\input{fewshot_results.tex}
+The bent-layout study was added after inspecting the straight-layout
+registration control. The experiment is therefore exploratory mechanism
+development, not a preregistered or independent confirmatory benchmark.
+No parameters were tuned on either task's test results. A common straight
+layout can be solved by registration; a varying bent layout makes that
+particular registration less sufficient. Neither result establishes a
+unique advantage over all geometric descriptors, augmented CNNs, or pretrained
+features. The one-shot failure also shows that the chosen descriptor and
+standardization do not solve every low-label regime.
+
+The digit learning curves reuse the earlier 360-image split, with 120 test
+images and 20 nested training-subset draws at 1--60 images per class. This is
+explicit test-set reuse for exploration, not a fresh generalization estimate
+or a writer-level split. Removing spatial labels by pooling can lose useful
+digit-shape information; it is not a universally beneficial compression.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{images/fewshot_components.pdf}
+\caption{Matched intensity and persistence summaries, different merger masses.
+The soft spatial maps expose the regions responsible for the pooled feature.}
+\end{figure}
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{images/fewshot_synthetic.pdf}
+\caption{Few-label comparison on the straight and bent synthetic tasks.
+Training-draw quantiles, not population confidence intervals, form the bands.}
+\end{figure}
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{images/fewshot_digits.pdf}
+\caption{Digits remain a counterpoint: reducing labels alone does not establish
+a hierarchy-feature advantage. Pooling discards useful spatial information.}
+\end{figure}
+\clearpage

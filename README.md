@@ -61,6 +61,59 @@ basins = image_filter.basin_map(0.10)          # which basin each pixel belongs 
 cycle_filter = ta.ImageFilter(image, dual=True)  # H1 (cycles); H2 for 3D arrays
 ```
 
+### Nested basin features
+
+Keep spatial supports and parent relations when turning basins into features:
+
+```python
+hierarchy = image_filter.basin_hierarchy(epsilon=0.10)
+labels = hierarchy.labels()                  # compact integer IDs, including root 0
+table = hierarchy.node_features()             # one row per basin
+mask = hierarchy.mask(1)                     # nested support of compact basin 1
+means = hierarchy.pool(image)                 # arbitrary multichannel maps also work
+local = hierarchy.path_features([0.05, 0.1, 0.2])
+
+# Learn scaling only on training images; then reuse it for new images.
+vectorizer = ta.BasinVectorizer(kind="relations")
+X_train = vectorizer.fit_transform(training_hierarchies)
+X_test = vectorizer.transform(test_hierarchies)
+```
+
+`kind="nodes"` pools node attributes, `"relations"` adds parent/ancestor
+interactions, and `"energy"` encodes hierarchical contrasts. Core features need
+only NumPy. See [the feature API guide](docs/basin_features.md) and the executed
+[small-data demonstration](notebook/Basin_Features_Demo.ipynb), which includes
+controlled synthetic pairs, 8×8 handwritten digits, spatial feature maps, and
+additive prediction contributions. Demo dependencies: `pip install -e ".[demo]"`.
+
+For features with a proved bound under intensity perturbations, query the full
+hierarchy through its minimax connection heights:
+
+```python
+f = ta.ImageFilter([0., 2., 1., 3., .01])
+g = ta.ImageFilter([.01, 2., 1., 3., 0.])
+heights = f.merge_height([[0, 2], [0, 4]])      # [2., 3.]
+distance = f.hierarchy_distance(g, p=2)         # exact normalized all-pair distance
+maps = f.spatial_merge_profiles([0, 2, 4])      # fixed anchor channels
+soft = f.soft_component_profiles([.5, 1.5, 2.5], bandwidth=.1)
+```
+
+The exact distance is bounded by the input supremum error on a fixed graph.
+Anchor and sampled-pair features are generally lossy; exact all-pair work is
+quadratic, with bounded query batches. See the
+[metric API and limits](docs/stable_hierarchy_metrics.md),
+[executed stability notebook](notebook/Stable_Basin_Hierarchies.ipynb), and
+[LaTeX research note](research/stable_basin_hierarchies/main.tex) for proofs,
+counterexamples, spatial maps, and the small digit comparison.
+
+For a compact descriptor without fixed spatial labels, use
+`f.pooled_component_profiles(levels, bandwidth=.04)`. It averages the soft
+component maps exactly, using a weighted merge-height distribution without
+enumerating all pixel pairs. The
+[few-label notebook](notebook/Fewshot_Basin_Hierarchies.ipynb) contrasts digits
+with synthetic merger-order tasks, and includes nonlinear raw-pixel and
+registration controls.
+
 Signals on an embedded graph work the same way. A `GraphWithFaces` carries the
 vertex signal together with the 2-cells that are filled (`faces`) and those that
 are not (`holes`, including the outer boundary):
@@ -86,6 +139,9 @@ filtered_cycles = graph_filter.with_dual(True).low_pers_filter(0.5)
 | `topapprox.graph` | `GraphWithFaces`: the primal and dual filtrations of a graph signal |
 | `topapprox.backends` | backend discovery; each kernel builds a merge tree from edges |
 | `topapprox.merge_tree` | `MergeTree`: filtering, basins and diagrams, vectorised |
+| `topapprox.basins` | compact basin hierarchy, spatial supports, pooling and projection |
+| `topapprox.features` | fitted fixed-length node, relation and energy descriptors |
+| `topapprox.metrics` | stable connection heights, spatial profiles and hierarchy distances |
 | `topapprox.filters` | `ImageFilter`, `GraphFilter` and the one-shot helpers |
 | `topapprox.plotting` | optional matplotlib/networkx helpers |
 

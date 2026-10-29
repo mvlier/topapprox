@@ -1,0 +1,15 @@
+\subsection{Executed measurements}
+The bounded-noise study uses 40 cases: five amplitudes, four noise fields, and two polarities.
+The largest observed $d_2/\delta$ is 0.5934; the largest anchor-error ratio is 1.0000; the largest soft-error/bound ratio is 0.9320.
+In the elder-flip example, $\eta=10^{-7}$ gives $d_2\approx 2.8284\times10^{-8}$, while the area difference is two pixels.
+\begin{center}\begin{tabular}{lrrr}\toprule
+Descriptor & Dimension & Correct / 120 & Accuracy (\%)\\\midrule
+Raw pixels & 64 & 119 & 99.17\\
+Hard basin profiles & 1152 & 108 & 90.00\\
+Stable anchor profiles & 1152 & 118 & 98.33\\
+Soft area profiles & 384 & 118 & 98.33\\
+\bottomrule\end{tabular}\end{center}
+The digit experiment uses 360 bundled images of classes 0, 6, 8, and 9: 60 training and 30 test images per class, seed 20261007. It uses an image-level split, not a writer-level split. Each model is a logistic regression with $C=1$ and training-only per-feature standardization.
+Hard and stable anchor profiles both have dimension 1152, but encode different information. The test split was not used for hyperparameter search. All four models fit the training labels perfectly.
+At bounded test-noise amplitude 0.2, correct counts for raw pixels, hard profiles, stable anchors, and soft areas are 114, 106, 115, 117, respectively, out of 120. One shared noise field is used and values are clipped to $[0,1]$. This is exploratory, not a classifier robustness certificate or a broad performance claim.
+The anchor vector concatenates both polarities with a factor $1/\sqrt2$, after normalization by $\sqrt{NK}$ per polarity. Soft features use three levels per polarity, bandwidth 0.1, and full-sample averages. Descriptor bounds are checked before standardization.
