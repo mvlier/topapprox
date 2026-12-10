@@ -1,9 +1,49 @@
 # Migration notes
 
+## From persistence thresholds to criteria
+
+Filtering is no longer tied to persistence: what a filter removes is a
+*criterion* on basins (see the [filtering guide](filtering.md)). A number
+`epsilon` still means `persistence < epsilon`, so most code only needs the new
+method name.
+
+| Old | New |
+| --- | --- |
+| `ta.low_pers_filter(signal, eps, order="01")` | `ta.filter(signal, eps, order="01")` |
+| `f.low_pers_filter(eps)` | `f.filter(eps)` |
+| `f.low_pers_filter(eps, size_range=(lo, hi))` | `f.filter((persistence < eps) & area.between(lo, hi))` |
+| `tree.low_pers_filter(eps)` | `tree.filter(eps)` |
+| `f.basin_map(epsilon=eps)`, `f.basin_labels(epsilon=eps)` | `f.basin_map(eps)`, `f.basin_labels(eps)`, or any criterion |
+| `f.basin_hierarchy(epsilon=eps)` | `f.basin_hierarchy(eps)`, or any criterion |
+| `h.epsilon` | `h.criterion` (a `Criterion`) and `h.rule` |
+| `h.at_threshold(eps)` | `h.with_criterion(eps)` |
+| `h.path_features(epsilons, ...)` | `h.path_features(criteria, ...)`; numbers still work |
+| `ta.plot_basin_image(f, epsilon=eps)` | `ta.plot_basin_image(f, eps)` (parameter `criterion`) |
+| `BasinHierarchy(tree, signal, sample_vertices=..., shape=..., epsilon=...)` | `BasinHierarchy(tree, signal, criterion, rule=...)` |
+
+`persistence` and `area` come from `topapprox.criteria`. `size_range` counted
+merge-tree vertices; `area` counts original samples, which differs only on
+dual graphs, whose face apexes are not samples.
+
+`MergeTree` gained `n_samples` (its samples are the vertices
+`0, ..., n_samples - 1`; the rest are auxiliary), `area`, `volume`,
+`subtree_sum(values)`, `is_basin` (formerly the private `_is_basin`),
+`removable` and `removed_basins(criterion, rule=...)`. A `BasinHierarchy`
+always takes the tree's first `n_samples` vertices as its samples, which is why
+`sample_vertices` is gone: relabel the signal instead.
+
+New: `rule="max"` for criteria that may select a basin while sparing one
+inside it, attribute arithmetic and `rank()`, per-degree criteria in
+`ta.filter` (`{0: c0, 1: c1}` or `(c0, c1)`), and `split` / `bands` /
+`ta.bands`, which decompose the signal into parts carrying exactly the
+persistence pairs of the basins kept or removed.
+
+## The vectorised rewrite
+
 The package was restructured for readability and speed, and the API was allowed
 to change. This page maps the old names onto the new ones.
 
-## Module layout
+### Module layout
 
 | Old | New |
 | --- | --- |
@@ -18,7 +58,7 @@ to change. This page maps the old names onto the new ones.
 | `topapprox/visualize.py` | `topapprox/plotting.py` |
 | `topapprox/tools.py` (`Tools.gwf_generator`) | `topapprox.random_graph_with_faces` |
 
-## API changes
+### API changes
 
 1. **`TopologicalFilterImage` / `TopologicalFilterGraph` are gone.**
    Use `ImageFilter` and `GraphFilter`.
@@ -51,7 +91,7 @@ to change. This page maps the old names onto the new ones.
    lpf = ta.PersistenceFilter().load_signal(img).low_pers_filter(eps, iteration_order="01")
 
    # after
-   lpf = ta.low_pers_filter(img, eps, order="01")
+   lpf = ta.filter(img, eps, order="01")
    ```
 
    `epsilon` may be a scalar, a `(eps_H0, eps_H1)` pair, or a mapping keyed by
@@ -85,7 +125,7 @@ to change. This page maps the old names onto the new ones.
    of per-pair weights. The parametrised `basin_size_+_persistence(a,b)` string
    form is gone — pass `a * pd[:, 4] + b * (pd[:, 1] - pd[:, 0])` as an array.
 
-## Behaviour changes
+### Behaviour changes
 
 - **Merge trees are canonical.** All backends and both routes (grid sweep and
   edge list) now follow one total order — by value, then by vertex index — and

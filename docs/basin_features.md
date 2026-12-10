@@ -14,7 +14,7 @@ import numpy as np
 import topapprox as ta
 
 f = ta.ImageFilter(image)
-h = f.basin_hierarchy(epsilon=0.1)
+h = f.basin_hierarchy(0.1)          # or any criterion, e.g. ta.criteria.area < 20
 compact_labels = h.labels()
 original_labels = f.basin_labels(0.1)
 assert (h.node_ids[compact_labels] == original_labels).all()
@@ -34,12 +34,67 @@ partition the sample domain but need not be connected. Nested supports are
 recovered from Euler intervals on the compact tree, not stored as an
 image-by-basin mask array. The representation costs O(samples + nodes).
 
-Persistence thresholds keep equality: a finite basin with persistence equal to
-epsilon survives. Nonnegative epsilon, including infinity, is accepted.
-`h.at_threshold(epsilon)` requeries the original cached merge tree, so it can
-also restore finer structure than the current view. Invalid/nonfinite input
+A hierarchy keeps the basins that its criterion does not remove (see the
+[filtering guide](filtering.md)); `h.criterion` and `h.rule` record which. A
+number `epsilon` stands for `persistence < epsilon`, so a finite basin with
+persistence equal to epsilon survives. Nonnegative epsilon, including infinity,
+is accepted. `h.with_criterion(criterion)` requeries the original cached merge
+tree, so it can also restore finer structure than the current view. Invalid/nonfinite input
 sample values are rejected by the hierarchy API. Graph hierarchies require a
 connected rooted merge tree; disconnected domains must be handled componentwise.
+
+## Drawing the hierarchy
+
+```python
+import matplotlib.pyplot as plt
+from topapprox.criteria import area, persistence
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(14, 6))
+hide = (persistence < 0.2) | (area < 50)      # what not to draw
+ta.plot_basin_hierarchy(h, ax=left, hide=hide)  # the nested basins over the signal
+ta.plot_merge_tree(h, ax=right, hide=hide)      # the same hierarchy as a tree
+
+g = ta.GraphFilter(graph).basin_hierarchy(0.1)  # keeps its graph
+ta.plot_basin_hierarchy(g, pos=positions)       # dict or (n, 2) array of vertex positions
+```
+
+`plot_basin_hierarchy` draws every basin other than the root as the region
+below the level at which it merges into its parent (above it on dual trees), so
+the regions nest as the hierarchy does.
+
+- On 2-D signals each region is outlined by that level set (`smooth=False`
+  uses pixel edges instead) and lightly filled, so nested basins appear as
+  nested, darker regions.
+- On 1-D signals each region is filled like a lake up to that level.
+- On graphs (`h.graph`, set by `GraphFilter` except for graphs made from
+  arrays, or the `graph` argument) the graph is drawn at the positions `pos`
+  (a spring layout if omitted), with faces shaded and vertices coloured by the
+  signal. Each region fills the faces all of whose vertices it contains and is
+  outlined by its edges that do not lie between two such faces; vertices with
+  no edge inside the region are ringed.
+
+Dots mark where basins are born, crosses where they merge, and numbers are
+compact node indices. `plot_merge_tree` draws each basin as a bar from its
+birth to its merge level, joined there to its parent's bar, children to the
+right of their parent so that no connector crosses a bar; it works for every
+hierarchy.
+
+`hide` takes a criterion, as for filtering (a number `epsilon` stands for
+`persistence < epsilon`), and leaves out the basins it selects together with
+the basins inside them. Thresholds on `persistence` and `area` are the usual
+choice for readability, and `persistence.rank() > k` keeps the `k` most
+persistent basins. Hiding changes nothing else: regions, colours and node
+numbers stay those of `h`.
+
+Both functions colour with `ta.basin_colors(h, hide)`: each child of the root
+starts a branch with its own colour (the ten most persistent visible branches;
+others grey) and nested basins take paler shades of it. Line widths grow with
+persistence. The artists of node `v` carry the gid `basin-{v}-<part>`
+(`outline`, `fill`, `alone`, `birth`, `saddle`, `label`), so they can be found
+or restyled afterwards, or addressed in SVG output.
+
+`h.saddle` gives the sample where each basin merges into its parent (`-1` for
+the root and other essential nodes); its value is the basin's death level.
 
 ## Attributes, pooling and projection
 
@@ -137,17 +192,17 @@ cost O(samples × output channels).
 
 ```python
 maps = h.path_features(
-    [0.05, 0.15, 0.4],
+    [0.05, 0.15, 0.4],                  # criteria; numbers are persistence thresholds
     features=("persistence", "area_fraction", "mean"),
 )
-# shape: image.shape + (9,), threshold-major then feature-major
+# shape: image.shape + (9,), criterion-major then feature-major
 
 energy = h.contrast_energy()            # or a multichannel feature map
 assert np.allclose(energy.total, ((image-image.mean())**2).sum())
 ```
 
-`path_features` recomputes retained depth/height/child count at each threshold
-and reuses the original tree. Use the same thresholds and channel definitions
+`path_features` recomputes retained depth/height/child count for each criterion
+and reuses the original tree. Use the same criteria and channel definitions
 across images. Dense profiles preserve position and can feed pixel predictors
 or spatially aligned image models.
 

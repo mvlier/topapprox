@@ -10,15 +10,13 @@
 - 1D, 2D, and 3D arrays
 - graphs with faces
 
-Low-persistence filtering removes topological features that are small relative to a chosen threshold `epsilon`.
+A topological filter removes selected features of a signal and leaves the rest of its topology untouched:
 
-In practice:
+1. Build the merge tree of the signal: every basin, with its birth, death, area and other attributes.
+2. Select the basins to remove with a *criterion*, such as `persistence < epsilon`, `area < 20`, or a combination.
+3. Fill each removed basin up to the level at which it merges, so it disappears while every other feature keeps its persistence pair.
 
-1. Build the persistence diagram of the input signal.
-2. Identify features whose persistence is smaller than `epsilon`.
-3. Modify the signal so those low-persistence features disappear, while the more significant ones remain.
-
-This makes the filter useful for denoising and simplification: small oscillations, shallow basins, and weak cycles are removed, while large-scale structure is preserved. For array signals, the filtered output remains within `epsilon` in the `L^inf` norm of the original input.
+The classic choice, the low-persistence filter, removes features whose persistence is below a threshold `epsilon`: small oscillations, shallow basins and weak cycles go, large-scale structure stays, and the output remains within `epsilon` of the input in the `L^inf` norm. In general the output moves by at most the largest persistence removed.
 
 ## Installation
 
@@ -42,31 +40,55 @@ import topapprox as ta
 
 image = np.random.rand(256, 256)
 
-# One call: remove H0 features, then H1 features.
-filtered = ta.low_pers_filter(image, 0.1, order="01")
+# One call: remove H0 features of persistence below 0.1, then H1 features.
+filtered = ta.filter(image, 0.1, order="01")
 
 # Persistence diagrams as (birth, death) arrays.
 pd0, pd1 = ta.persistence_diagram(image)
 ```
 
-Keep the filter object around when you want several thresholds: the merge tree is
+Keep the filter object around when you want several criteria: the merge tree is
 built once and every query after that is a handful of array operations.
 
 ```python
+from topapprox.criteria import persistence, area, volume
+
 image_filter = ta.ImageFilter(image)           # H0 (connected components)
-mild   = image_filter.low_pers_filter(0.05)
-strong = image_filter.low_pers_filter(0.30)
+mild   = image_filter.filter(0.05)             # persistence < 0.05
+strong = image_filter.filter(0.30)
+small  = image_filter.filter(area < 20)        # basins of fewer than 20 pixels
+both   = image_filter.filter((persistence < 0.3) & (area < 50))
+top10  = image_filter.filter(persistence.rank() > 10)   # keep the ten deepest
 basins = image_filter.basin_map(0.10)          # which basin each pixel belongs to
 
 cycle_filter = ta.ImageFilter(image, dual=True)  # H1 (cycles); H2 for 3D arrays
 ```
+
+`split` and `bands` keep what filtering removes: the parts add up to the
+signal and each carries exactly the persistence values of its own basins.
+
+```python
+kept, removed = image_filter.split(0.1)        # removed: the features below 0.1
+low, mid, high = image_filter.bands([0.05, 0.3])  # persistence < 0.05, [0.05, 0.3), >= 0.3
+```
+
+Criteria are built from basin attributes (`persistence`, `birth`, `death`,
+`area`, `volume`, `depth`, `height`, `integral(values)` or your own) with
+comparisons, `&`, `|`, `~` and arithmetic. For criteria that may select a basin
+while sparing one inside it, such as `area > 100`, `rule="min"` (default) fills
+the outer basin anyway and `rule="max"` keeps it. See the
+[filtering guide](docs/filtering.md) for attributes, rules, guarantees and
+recipes, and for why the decomposition, not a criterion such as
+`persistence >= b`, is the way to isolate small or middle-sized features.
+The [criteria notebook](notebook/Filtering_with_Criteria.ipynb) demonstrates
+all of this on a spectrum, a synthetic landscape and a photograph.
 
 ### Nested basin features
 
 Keep spatial supports and parent relations when turning basins into features:
 
 ```python
-hierarchy = image_filter.basin_hierarchy(epsilon=0.10)
+hierarchy = image_filter.basin_hierarchy(0.10)   # or any criterion
 labels = hierarchy.labels()                  # compact integer IDs, including root 0
 table = hierarchy.node_features()             # one row per basin
 mask = hierarchy.mask(1)                     # nested support of compact basin 1
@@ -78,6 +100,12 @@ vectorizer = ta.BasinVectorizer(kind="relations")
 X_train = vectorizer.fit_transform(training_hierarchies)
 X_test = vectorizer.transform(test_hierarchies)
 ```
+
+`ta.plot_basin_hierarchy(hierarchy)` draws the nested basins over the signal
+(1-D, 2-D or a graph) and `ta.plot_merge_tree(hierarchy)` the same hierarchy as
+a tree, in matching colours; `hide=(persistence < 0.2) | (area < 50)` leaves
+out small basins for readability. See the
+[BHT notebook](notebook/BHT_Basin_Visualization.ipynb).
 
 `kind="nodes"` pools node attributes, `"relations"` adds parent/ancestor
 interactions, and `"energy"` encodes hierarchical contrasts. Core features need
@@ -127,8 +155,8 @@ graph = ta.GraphWithFaces(faces, holes, signal)
 pd0, pd1 = ta.persistence_diagram(graph)
 
 graph_filter = ta.GraphFilter(graph)
-filtered = graph_filter.low_pers_filter(0.5)
-filtered_cycles = graph_filter.with_dual(True).low_pers_filter(0.5)
+filtered = graph_filter.filter(0.5)
+filtered_cycles = graph_filter.with_dual(True).filter(0.5)
 ```
 
 ## How it works
@@ -138,17 +166,18 @@ filtered_cycles = graph_filter.with_dual(True).low_pers_filter(0.5)
 | `topapprox.grids` | grid neighbourhoods and sweep edges |
 | `topapprox.graph` | `GraphWithFaces`: the primal and dual filtrations of a graph signal |
 | `topapprox.backends` | backend discovery; each kernel builds a merge tree from edges |
-| `topapprox.merge_tree` | `MergeTree`: filtering, basins and diagrams, vectorised |
+| `topapprox.criteria` | basin attributes and the criteria built from them: what a filter removes |
+| `topapprox.merge_tree` | `MergeTree`: basin attributes, filtering, basins and diagrams, vectorised |
 | `topapprox.basins` | compact basin hierarchy, spatial supports, pooling and projection |
 | `topapprox.features` | fitted fixed-length node, relation and energy descriptors |
 | `topapprox.metrics` | stable connection heights, spatial profiles and hierarchy distances |
-| `topapprox.filters` | `ImageFilter`, `GraphFilter` and the one-shot helpers |
+| `topapprox.filters` | `ImageFilter`, `GraphFilter` and the one-shot `filter` / `persistence_diagram` |
 | `topapprox.plotting` | optional matplotlib/networkx helpers |
 
 The kernels return only `parent`, `linking_vertex` and `root`; children, subtree
-sizes, depths and persistence pairs are recovered with NumPy. Path queries on the
-tree use pointer doubling, so filtering is `O(n log h)` vectorised operations
-rather than a Python-level tree walk.
+sums (areas, volumes), depths and persistence pairs are recovered with NumPy. Path
+queries on the tree use pointer doubling, so filtering with any criterion is
+`O(n log h)` vectorised operations rather than a Python-level tree walk.
 
 Three kernels are interchangeable and produce identical merge trees, plateaus
 included:
@@ -162,7 +191,9 @@ ta.ImageFilter(image, method="python")   # NumPy reference implementation
 
 ## Documentation & examples
 
+- [Filtering with criteria](docs/filtering.md)
 - [Interactive Tutorial](notebook/Interactive_Tutorial_topapprox.ipynb)
+- [Filtering with criteria, rules and persistence bands](notebook/Filtering_with_Criteria.ipynb)
 - [BHT Basin Visualization](notebook/BHT_Basin_Visualization.ipynb)
 - [Reproducing Paper Examples](notebook/ExamplesInPaper.ipynb)
 - [API migration notes](docs/migration.md)

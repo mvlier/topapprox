@@ -55,7 +55,7 @@ assert np.isclose(f.hierarchy_distance(g, p=np.inf), .01)
   `-signal`, and thresholds for dual soft profiles use those coordinates.
   No plotting-oriented sign reversal occurs.
 - The distance always uses the full unpruned tree; it is independent of an
-  optional `basin_hierarchy(epsilon)` view created elsewhere.
+  optional `basin_hierarchy(criterion)` view created elsewhere.
 - The finite p parameter must be at least one; positive infinity is supported.
 
 ## Fixed spatial features
