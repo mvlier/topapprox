@@ -55,7 +55,7 @@ to change. This page maps the old names onto the new ones.
 | `topapprox/link_reduce.py` | `topapprox/_reduce_python.py` |
 | `topapprox/link_reduce_numba.py` | `topapprox/_reduce_numba.py` |
 | `topapprox/link_reduce_cpp.cpp` | `topapprox/_reduce_cpp.cpp` |
-| `topapprox/visualize.py` | `topapprox/plotting.py` |
+| `topapprox/visualize.py` | `topapprox/plotting.py`, `topapprox/explorer.py` (linked views) |
 | `topapprox/tools.py` (`Tools.gwf_generator`) | `topapprox.random_graph_with_faces` |
 
 ### API changes
@@ -112,7 +112,10 @@ to change. This page maps the old names onto the new ones.
    | `basin_representative_map(eps)` | `tree.basin_representatives(eps)` |
    | `describe_pers()` | `topapprox.DIAGRAM_COLUMNS` |
 
-   The diagram still has the seven columns named by `DIAGRAM_COLUMNS`.
+   The diagram still has the seven columns named by `DIAGRAM_COLUMNS`; the
+   fifth, formerly `basin_size`, is now `area`, the number of samples in the
+   basin (`MergeTree.area`). It no longer counts the auxiliary vertices of dual
+   trees (graph faces, the point at infinity).
 
 7. **Backend selection is `method="auto"` by default**, and falls back to
    `"python"` with a warning when a named backend is unavailable.
@@ -121,7 +124,7 @@ to change. This page maps the old names onto the new ones.
    `recursive` and `iter_vertex` no longer have any effect and were removed.
 
 8. **Weight names for `depth_distribution` / `height_distribution`** are now
-   `"basin_size"`, `"persistence"` and `"basin_size_x_persistence"`, or an array
+   `"area"`, `"persistence"` and `"area_x_persistence"`, or an array
    of per-pair weights. The parametrised `basin_size_+_persistence(a,b)` string
    form is gone — pass `a * pd[:, 4] + b * (pd[:, 1] - pd[:, 0])` as an array.
 
@@ -131,7 +134,7 @@ to change. This page maps the old names onto the new ones.
   edge list) now follow one total order — by value, then by vertex index — and
   merge every component meeting at a vertex into the oldest of them. Results no
   longer depend on which kernel ran, and a basin's subtree is exactly the
-  component it had just before merging, so `basin_size` is well defined on
+  component it had just before merging, so `area` is well defined on
   plateaus. Filtered signals are unchanged; individual persistence *pairings*
   may differ from earlier releases where several minima shared a value.
 - **`grid_boundary` (was `boundary_from_array_shape`) is fixed.** It used to

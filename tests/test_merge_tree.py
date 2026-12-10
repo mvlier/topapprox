@@ -233,5 +233,25 @@ def test_distributions():
         tree.height_distribution(weight="persistence").sum(),
         (diagram[:, 1] - diagram[:, 0]).sum(),
     )
+    assert np.isclose(tree.depth_distribution(weight="area").sum(), diagram[:, 4].sum())
     with pytest.raises(ValueError):
         tree.depth_distribution(weight="nonsense")
+
+
+def test_diagram_area_counts_samples():
+    """The area column counts samples, never the auxiliary vertices of dual trees."""
+    from topapprox.grids import grid_boundary, grid_faces
+
+    rng = np.random.default_rng(4)
+    shape = (9, 11)
+    signal = rng.random(shape)
+    graph = ta.GraphWithFaces(grid_faces(shape), [grid_boundary(shape)], signal.ravel())
+    column = ta.DIAGRAM_COLUMNS.index("area")
+    for f in (ta.ImageFilter(signal), ta.ImageFilter(signal, dual=True),
+              ta.GraphFilter(graph), ta.GraphFilter(graph, dual=True)):
+        basins = np.flatnonzero(f.tree.is_basin)
+        assert np.array_equal(f.diagram()[:, column], f.tree.area[basins])
+    # On the dual graph, face apexes sit inside basins: counting them would differ.
+    dual = ta.GraphFilter(graph, dual=True).tree
+    basins = np.flatnonzero(dual.is_basin)
+    assert np.any(dual.subtree_size[basins] > dual.area[basins])

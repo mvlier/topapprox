@@ -272,3 +272,13 @@ def test_one_shot_criteria_per_degree():
         ta.filter(image, {0: 0.1})
     with pytest.raises(ValueError):
         ta.filter(image, (0.1, 0.2, 0.3))
+
+
+def test_star_import_shadows_no_builtin():
+    import builtins
+
+    assert callable(ta.filter) and callable(ta.bands)
+    assert not set(ta.__all__) & set(dir(builtins))
+    namespace = {}
+    exec("from topapprox import *", namespace)
+    assert "filter" not in namespace and "bands" in namespace

@@ -31,12 +31,12 @@ DIAGRAM_COLUMNS = (
     "death",  # value at which it merges into an older basin
     "birth_vertex",  # the local minimum that started it
     "death_vertex",  # the saddle that merged it away (-1 for the essential pair)
-    "basin_size",  # number of vertices in the basin just before it merges
+    "area",  # number of samples in the basin just before it merges (MergeTree.area)
     "depth",  # distance from the root of the merge tree
     "height",  # distance to the deepest leaf of the positive-persistence subtree
 )
 
-WEIGHTS = ("basin_size", "persistence", "basin_size_x_persistence")
+WEIGHTS = ("area", "persistence", "area_x_persistence")
 
 
 def _concatenate_ranges(start: NDArray[np.int64], length: NDArray[np.int64]) -> NDArray[np.int64]:
@@ -398,7 +398,7 @@ class MergeTree:
                 self.death[basins],
                 basins,
                 self.linking_vertex[basins],
-                self.subtree_size[basins],
+                self.area[basins],
                 self.depth[basins],
                 self.positive_height[basins],
             )
@@ -426,11 +426,11 @@ class MergeTree:
             return 1.0
         if isinstance(weight, str):
             lifetime = diagram[:, 1] - diagram[:, 0]
-            if weight == "basin_size":
+            if weight == "area":
                 return diagram[:, 4]
             if weight == "persistence":
                 return lifetime
-            if weight == "basin_size_x_persistence":
+            if weight == "area_x_persistence":
                 return diagram[:, 4] * lifetime
             raise ValueError(f"Unknown weight {weight!r}; expected one of {WEIGHTS} or an array.")
         return np.asarray(weight, dtype=float)

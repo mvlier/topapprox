@@ -361,7 +361,6 @@ def _mark_basins(ax, colours, widths, nodes, births, saddles, *, labels, label_o
 def _draw_hierarchy_2d(ax, h, colours, widths, drawn, *, cmap, fill, smooth):
     ax.imshow(h.signal, cmap=cmap, interpolation="nearest")
     filtration = -h.signal if h.dual else h.signal
-    start, _ = h._intervals
     boxes = _subtree_boxes(h)
     n_rows, n_cols = h.shape
     for v in drawn:
@@ -625,10 +624,11 @@ def plot_merge_tree(hierarchy, *, ax=None, hide=None, palette="tab10", labels=Tr
     Bars of essential nodes, and of the virtual root of a dual hierarchy, run to
     the edge of the plot. ``hide``, colours, widths and node numbers are those
     of :func:`plot_basin_hierarchy`. Works for any hierarchy, graphs included.
-    Returns the axes.
+    Bars, joins and birth dots are three collections (gids ``merge-tree-bars``,
+    ``merge-tree-joins``, ``merge-tree-births``) whose elements carry the URL
+    ``f"#basin-{v}-<part>"`` (part ``bar``, ``join`` or ``bar_birth``); node
+    numbers are texts with gid ``f"basin-{v}-bar_label"``. Returns the axes.
     """
-    from matplotlib.collections import LineCollection
-
     h = hierarchy
     shown = _shown(h, hide)
     nodes = np.flatnonzero(shown)
@@ -644,21 +644,31 @@ def plot_merge_tree(hierarchy, *, ax=None, hide=None, palette="tab10", labels=Tr
     birth = np.clip(birth, low - margin, high + margin)
     death = np.clip(death, low - margin, high + margin)
 
+    from matplotlib.collections import LineCollection
+
     ax = _axes(ax)
+    # Bars, joins and dots are collections, fast for large trees; each element
+    # carries the URL "#basin-<v>-<part>", which names its node (and becomes a
+    # link in SVG output; see topapprox.explorer).
     bars = [[(column[v], birth[v]), (column[v], death[v])] for v in nodes]
     ax.add_collection(LineCollection(bars, colors=colours[nodes], linewidths=widths[nodes],
-                                     capstyle="butt"))
+                                     capstyle="butt", zorder=2, gid="merge-tree-bars",
+                                     urls=[f"#basin-{v}-bar" for v in nodes]))
     joined = nodes[~h.is_root[nodes]]
     joins = [[(column[h.parent[v]], death[v]), (column[v], death[v])] for v in joined]
-    ax.add_collection(LineCollection(joins, colors=colours[joined], linewidths=0.8))
+    ax.add_collection(LineCollection(joins, colors=colours[joined], linewidths=0.8, zorder=1,
+                                     gid="merge-tree-joins",
+                                     urls=[f"#basin-{v}-join" for v in joined]))
     born = nodes[np.isfinite(h.birth[nodes])]
     ax.scatter(column[born], birth[born], s=(3 + widths[born]) ** 2, c=colours[born],
-               edgecolors="white", linewidths=0.6, zorder=3)
+               edgecolors="white", linewidths=0.6, zorder=3, gid="merge-tree-births",
+               urls=[f"#basin-{v}-bar_birth" for v in born])
     if labels:
         offset = (0, 4) if h.dual else (0, -10)
         for v in nodes:
             ax.annotate(str(v), (column[v], birth[v]), xytext=offset, textcoords="offset points",
-                        ha="center", fontsize=7, fontweight="bold", color=colours[v])
+                        ha="center", fontsize=7, fontweight="bold", color=colours[v],
+                        gid=f"basin-{v}-bar_label")
     ax.set_xlim(-0.8, nodes.size - 0.2)
     ax.set_ylim(low - 1.6 * margin, high + 1.6 * margin)
     ax.set_xticks([])

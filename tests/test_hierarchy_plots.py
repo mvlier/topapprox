@@ -98,10 +98,17 @@ def test_merge_tree_layout_is_planar(hierarchy):
         # Every bar the connector passes over ends below it.
         assert np.all(hierarchy.death[between] <= hierarchy.death[v])
     ax = ta.plot_merge_tree(hierarchy)
-    bars, joins = ax.collections[:2]
-    assert len(bars.get_segments()) == hierarchy.n_nodes
-    assert len(joins.get_segments()) == hierarchy.n_nodes - 1
-    assert len(ax.texts) == hierarchy.n_nodes
+    bars, joins = by_url(ax, "bar"), by_url(ax, "join")
+    assert sorted(bars) == list(range(hierarchy.n_nodes))
+    assert sorted(joins) == list(range(1, hierarchy.n_nodes))
+    for v, (collection, i) in bars.items():
+        assert np.all(collection.get_segments()[i][:, 0] == column[v])
+    for v, (collection, i) in joins.items():
+        xs = sorted(collection.get_segments()[i][:, 0])
+        assert xs == [column[hierarchy.parent[v]], column[v]]
+    # The virtual root of a dual hierarchy is born at infinity: no dot.
+    assert sorted(by_url(ax, "bar_birth")) == np.flatnonzero(np.isfinite(hierarchy.birth)).tolist()
+    assert sorted(by_gid(ax, "bar_label")) == list(range(hierarchy.n_nodes))
 
 
 def contour_sets(ax):
@@ -171,6 +178,19 @@ def test_hierarchy_plot_rejects_other_shapes():
 
 # --------------------------------------------------------------------------
 # Hiding basins
+
+
+def by_url(ax, part):
+    """{node: (collection, element index)} for collection elements tagged by URL."""
+    import re
+
+    found = {}
+    for collection in ax.collections:
+        for i, url in enumerate(collection.get_urls() or ()):
+            match = re.fullmatch(r"#basin-(\d+)-([a-z_]+)", url or "")
+            if match and match[2] == part:
+                found[int(match[1])] = (collection, i)
+    return found
 
 
 def by_gid(ax, part):

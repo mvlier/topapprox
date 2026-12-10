@@ -35,14 +35,17 @@ from ._version import __version__
 from .backends import available_backends, resolve_backend
 from .basins import BasinEnergy, BasinHierarchy
 from .criteria import Attribute, Criterion
+from .explorer import BasinExplorer, explore_basin_hierarchy
 from .features import BasinVectorizer
 from .filters import (
     GraphFilter,
     ImageFilter,
     TopologicalFilter,
     bands,
-    filter,
     persistence_diagram,
+)
+from .filters import (
+    filter as filter,  # public, but not in __all__ (see below)
 )
 from .graph import GraphWithFaces, random_graph_with_faces
 from .merge_tree import DIAGRAM_COLUMNS, MergeTree
@@ -57,9 +60,12 @@ from .plotting import (
     plot_merge_tree,
 )
 
+# ``filter`` is public (``ta.filter``) but left out of ``__all__``, so that
+# ``from topapprox import *`` does not shadow the built-in ``filter``.
 __all__ = [
     "Attribute",
     "BasinEnergy",
+    "BasinExplorer",
     "BasinHierarchy",
     "BasinVectorizer",
     "Criterion",
@@ -76,7 +82,7 @@ __all__ = [
     "criteria",
     "basin_colors",
     "draw_graph",
-    "filter",
+    "explore_basin_hierarchy",
     "persistence_diagram",
     "plot_basin_features",
     "plot_basin_graph",

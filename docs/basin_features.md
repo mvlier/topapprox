@@ -96,6 +96,39 @@ or restyled afterwards, or addressed in SVG output.
 `h.saddle` gives the sample where each basin merges into its parent (`-1` for
 the root and other essential nodes); its value is the basin's death level.
 
+### Linked views
+
+```python
+explorer = ta.explore_basin_hierarchy(h, hide=(persistence < 0.1) | (area < 50))
+explorer                          # in a notebook: the interactive view
+explorer.save_html("basins.html") # a standalone page
+explorer.select(5)                # highlight node 5 from code
+explorer.figure.savefig("basin_5.png")
+```
+
+`explore_basin_hierarchy` draws the overlay and the merge tree side by side and
+links them. Pointing at a region, an outline or a bar highlights that basin in
+both views together with the basins nested in it, dims its ancestors, fades
+every other basin, and shows its birth, death, persistence, area and nesting. A
+click pins the selection and a second click releases it. One-dimensional
+signals share the value axis with the tree, so each lake lines up with its bar.
+It takes the arguments of the two plotting functions (`hide`, `graph`, `pos`,
+`palette`, `cmap`, `fill`, ...).
+
+The link works in two ways (`mode`):
+
+- `"html"` renders the figure as SVG with a short script, shown by Jupyter
+  (`_repr_html_`) or written by `save_html`. It needs no running kernel, so it
+  keeps working in saved notebooks (once trusted) and exported pages.
+- `"live"` uses matplotlib's mouse events, for interactive backends
+  (`%matplotlib widget`, Qt, macOS, ...).
+
+The default, `"auto"`, picks `"live"` when pyplot's backend is interactive and
+`"html"` otherwise, as under Jupyter's inline backend. `explorer.node_at(ax, x,
+y)` gives the basin under a data point of either axes: the innermost drawn
+basin containing the pixel, the nearest graph vertex, or the 1-D lake, and the
+bar of the tree.
+
 ## Attributes, pooling and projection
 
 `h.node_features()` returns a dictionary of finite NumPy columns:

@@ -104,7 +104,9 @@ X_test = vectorizer.transform(test_hierarchies)
 `ta.plot_basin_hierarchy(hierarchy)` draws the nested basins over the signal
 (1-D, 2-D or a graph) and `ta.plot_merge_tree(hierarchy)` the same hierarchy as
 a tree, in matching colours; `hide=(persistence < 0.2) | (area < 50)` leaves
-out small basins for readability. See the
+out small basins for readability. `ta.explore_basin_hierarchy(hierarchy)` links
+the two: pointing at a basin in either view highlights it in both, in a
+notebook or a standalone HTML page. See the
 [BHT notebook](notebook/BHT_Basin_Visualization.ipynb).
 
 `kind="nodes"` pools node attributes, `"relations"` adds parent/ancestor

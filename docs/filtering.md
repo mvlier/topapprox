@@ -165,6 +165,9 @@ pair `(c0, c1)`, one criterion per degree. Each step of `order` builds the merge
 tree of the previous step's output, so the guarantees above hold per step; the
 second step may change the diagram of the first degree.
 
+`from topapprox import *` leaves out `filter`, which would shadow Python's
+built-in; call it as `ta.filter`.
+
 ## Kept and removed parts, and persistence bands
 
 A filter discards what it removes. `split` keeps it:
