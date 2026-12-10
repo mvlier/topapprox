@@ -8,8 +8,12 @@ What a filter removes is described by a criterion on basins; see
 :mod:`topapprox.criteria`.  A number ``epsilon`` is short for
 ``persistence < epsilon``, the low-persistence filter.
 
-Filtering ``1``-dimensional features is filtering ``0``-dimensional features of
-the negated signal on the dual complex, so a single ``dual`` flag covers both.
+A signal has two kinds of basins: its *minima*, the components of sub-level
+sets (``H0``), and its *maxima*, the bounded components of super-level sets.
+The maxima are the minima of the negated signal on the dual complex, so a
+single ``dual`` flag covers both.  By Alexander duality the maxima carry the
+top degree: ``H1`` of an image or a graph with faces, ``H2`` of a volume,
+``H_{d-1}`` of a ``d``-dimensional array.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from numpy.typing import ArrayLike, NDArray
 
 from .backends import resolve_backend
 from .basins import BasinHierarchy
-from .graph import GraphWithFaces
+from .graph import CellComplex, GraphWithFaces
 from .grids import grid_boundary, grid_faces
 from .merge_tree import MergeTree
 from .metrics import (
@@ -36,6 +40,9 @@ __all__ = [
     "filter",
     "persistence_diagram",
 ]
+
+#: Signal carriers that ``GraphFilter`` and the one-shot functions accept.
+COMPLEXES = (GraphWithFaces, CellComplex)
 
 
 class TopologicalFilter:
@@ -293,22 +300,27 @@ class TopologicalFilter:
 
 
 class ImageFilter(TopologicalFilter):
-    """Topological filtering of a signal sampled on a 1-D, 2-D or 3-D grid.
+    """Topological filtering of a signal sampled on a regular grid of any dimension.
 
     Parameters
     ----------
     array
-        The signal.  ``dual=False`` treats it with the ``2d`` axis-aligned
-        neighbourhood (connected components), ``dual=True`` with full ``3^d - 1``
-        connectivity plus a point at infinity (cycles / cavities).
+        The signal, an array with ``d >= 1`` axes.  ``dual=False`` treats it with
+        the ``2d`` axis-aligned neighbourhood: its basins are the minima, and its
+        diagram is ``H0``.  ``dual=True`` uses full ``3^d - 1`` connectivity plus
+        a point at infinity on the boundary: its basins are the maxima, and its
+        diagram is ``H_{d-1}`` (cycles for images, cavities for volumes).  The
+        middle degrees ``H1, ..., H_{d-2}`` of ``d >= 3`` dimensions are out of
+        reach of merge trees.
     method
-        ``"auto"``, ``"cpp"``, ``"numba"`` or ``"python"``.
+        ``"auto"``, ``"cpp"``, ``"numba"`` or ``"python"``.  The ``dual`` sweep
+        visits ``3^d - 1`` neighbours per cell; the ``"python"`` reference lists
+        them all as edges, which is slow beyond small grids in four or more
+        dimensions.
     """
 
     def __init__(self, array: ArrayLike, *, dual: bool = False, method: str = "auto") -> None:
         signal = np.ascontiguousarray(array, dtype=np.float64)
-        if signal.ndim not in (1, 2, 3):
-            raise ValueError(f"Expected a 1-D, 2-D or 3-D array, got shape {signal.shape}.")
         super().__init__(dual=dual, method=method)
         self.signal = signal
         self.shape = signal.shape
@@ -333,13 +345,23 @@ class ImageFilter(TopologicalFilter):
 
 
 class GraphFilter(TopologicalFilter):
-    """Topological filtering of a signal on a :class:`~topapprox.graph.GraphWithFaces`."""
+    """Topological filtering of a signal on a graph with faces or a cell complex.
+
+    ``graph`` is a :class:`~topapprox.graph.GraphWithFaces` (an embedded graph
+    and its 2-cells) or a :class:`~topapprox.graph.CellComplex` (a mesh of any
+    dimension).  ``dual=False`` filters the minima (``H0``), ``dual=True`` the
+    maxima (``H1`` of a graph with faces, ``H_{d-1}`` of a ``d``-dimensional
+    complex).
+    """
 
     def __init__(
-        self, graph: GraphWithFaces, *, dual: bool = False, method: str = "auto"
+        self, graph: GraphWithFaces | CellComplex, *, dual: bool = False, method: str = "auto"
     ) -> None:
-        if not isinstance(graph, GraphWithFaces):
-            raise TypeError("graph must be a GraphWithFaces; see GraphFilter.from_faces.")
+        if not isinstance(graph, COMPLEXES):
+            raise TypeError(
+                "graph must be a GraphWithFaces or a CellComplex; see GraphFilter.from_faces "
+                "and CellComplex.from_simplices."
+            )
         super().__init__(dual=dual, method=method)
         self.graph = graph
         self.shape: tuple[int, ...] | None = None
@@ -400,7 +422,7 @@ class GraphFilter(TopologicalFilter):
         """Attributed nested regions of the basins that ``criterion`` keeps.
 
         Reuses the already-built merge tree. The hierarchy keeps a reference to
-        the graph, for drawing, unless the graph was made from an array.
+        the graph or complex, unless the graph was made from an array.
         """
         return BasinHierarchy(
             self.tree, self._basin_signal(), criterion, rule=rule, dual=self.dual,
@@ -408,7 +430,7 @@ class GraphFilter(TopologicalFilter):
         )
 
     def with_dual(self, dual: bool) -> "GraphFilter":
-        """The same graph and backend, filtered in the other degree."""
+        """The same graph and backend, for the minima (``False``) or the maxima."""
         if dual == self.dual:
             return self
         twin = GraphFilter(self.graph, dual=dual, method=self.method)
@@ -416,9 +438,11 @@ class GraphFilter(TopologicalFilter):
         return twin
 
     def diagrams(self) -> list[NDArray[np.float64]]:
-        """``[H0, H1]`` persistence diagrams as ``(n, 2)`` birth/death arrays.
+        """``[H0, top degree]`` persistence diagrams as ``(n, 2)`` birth/death arrays.
 
-        The ``H0`` diagram includes the essential class of the global minimum.
+        The top degree is ``H1`` for a graph with faces and ``H_{d-1}`` for a
+        ``d``-dimensional cell complex.  The ``H0`` diagram includes the
+        essential class of the global minimum.
         A list, so it can go straight into ``persim.plot_diagrams``.
         """
         primal = self.with_dual(False).diagram(reduced=False)
@@ -431,33 +455,46 @@ class GraphFilter(TopologicalFilter):
 # ----------------------------------------------------------------------
 
 
+EXTREMA = ("minima", "maxima")
+
+
+def _steps(order) -> tuple[str, ...]:
+    """Resolve ``order`` into a tuple of ``"minima"`` and ``"maxima"``."""
+    steps = (order,) if isinstance(order, str) else tuple(order)
+    for step in steps:
+        if step not in EXTREMA:
+            raise ValueError(f"order lists 'minima' and 'maxima', got {step!r}.")
+    return steps
+
+
 def _criteria(criterion, steps: tuple[str, ...]) -> tuple:
     """Resolve ``criterion`` into one criterion per filtering step."""
     if isinstance(criterion, Mapping):
-        def pick(step):
-            for key in (int(step), step):
-                if key in criterion:
-                    return criterion[key]
-            raise KeyError(f"No criterion given for degree {step}.")
-        return tuple(pick(step) for step in steps)
+        unknown = [key for key in criterion if key not in EXTREMA]
+        if unknown:
+            raise ValueError(f"Criteria are keyed by 'minima' and 'maxima', got {unknown[0]!r}.")
+        for step in steps:
+            if step not in criterion:
+                raise KeyError(f"No criterion given for the {step}.")
+        return tuple(criterion[step] for step in steps)
     if isinstance(criterion, (tuple, list)):
         if len(criterion) != 2:
-            raise ValueError("A sequence of criteria must hold exactly two, for degrees 0 and 1.")
-        return tuple(criterion[int(step)] for step in steps)
+            raise ValueError("A pair of criteria is (minima, maxima).")
+        return tuple(criterion[EXTREMA.index(step)] for step in steps)
     return tuple(criterion for _ in steps)
 
 
-def _make_filter(signal, *, dual: bool, method: str, template: GraphWithFaces | None):
+def _make_filter(signal, *, dual: bool, method: str, template=None):
     if template is None:
         return ImageFilter(signal, dual=dual, method=method)
     return GraphFilter(template.with_signal(signal), dual=dual, method=method)
 
 
 def filter(
-    signal: ArrayLike | GraphWithFaces,
+    signal: ArrayLike | GraphWithFaces | CellComplex,
     criterion,
     *,
-    order: str = "01",
+    order: str | Sequence[str] = EXTREMA,
     rule: str = "min",
     method: str = "auto",
 ) -> np.ndarray:
@@ -466,38 +503,38 @@ def filter(
     Parameters
     ----------
     signal
-        An array (1-D, 2-D or 3-D), or a :class:`~topapprox.graph.GraphWithFaces`
-        carrying the signal to filter.
+        An array of any dimension, or a :class:`~topapprox.graph.GraphWithFaces`
+        or :class:`~topapprox.graph.CellComplex` carrying the signal to filter.
     criterion
         What to remove: a :class:`~topapprox.criteria.Criterion` or a number
         ``epsilon``, short for ``persistence < epsilon``.  Give a mapping keyed
-        by ``0``/``1``, or a pair, for different criteria per degree.
+        by ``"minima"`` and ``"maxima"``, or a pair ``(minima, maxima)``, for
+        different criteria on the two sides.
     order
-        Which degrees to filter and in which order, e.g. ``"01"`` for
-        components (minima) first and cycles (maxima; cavities for 3-D arrays)
-        second, or ``"0"`` for components only.  Each step builds the merge
-        tree of the previous step's output.
+        Which basins to remove, and in which order: by default the minima
+        (filled up, ``H0``) and then the maxima of the result (cut down, the top
+        degree ``H_{d-1}``); ``"maxima"`` alone, or ``("maxima", "minima")``,
+        are as good.  Each step builds the merge tree of the previous step's
+        output.
     rule
         ``"min"`` or ``"max"``; see
         :meth:`~topapprox.merge_tree.MergeTree.removed_basins`.
     """
-    steps = tuple(order)
-    if any(step not in "01" for step in steps):
-        raise ValueError(f"order must consist of '0' and '1' only, got {order!r}.")
+    steps = _steps(order)
 
-    if isinstance(signal, GraphWithFaces):
+    if isinstance(signal, COMPLEXES):
         template, current = signal, signal.signal
     else:
         template, current = None, np.ascontiguousarray(signal, dtype=np.float64)
 
     for step, step_criterion in zip(steps, _criteria(criterion, steps)):
-        step_filter = _make_filter(current, dual=step == "1", method=method, template=template)
+        step_filter = _make_filter(current, dual=step == "maxima", method=method, template=template)
         current = step_filter.filter(step_criterion, rule=rule)
     return current
 
 
 def bands(
-    signal: ArrayLike | GraphWithFaces,
+    signal: ArrayLike | GraphWithFaces | CellComplex,
     criteria: Iterable,
     *,
     dual: bool = False,
@@ -510,10 +547,10 @@ def bands(
     first axis: the features of persistence below ``a``, in ``[a, b)`` and at
     least ``b``, which add up to the signal.  Criteria other than thresholds
     are allowed as long as each removes everything the previous one removes;
-    see :meth:`TopologicalFilter.bands`.  A decomposition concerns one degree
-    at a time: ``dual=True`` decomposes cycles (maxima) instead of components.
+    see :meth:`TopologicalFilter.bands`.  A decomposition concerns one side at
+    a time: ``dual=True`` decomposes the maxima instead of the minima.
     """
-    if isinstance(signal, GraphWithFaces):
+    if isinstance(signal, COMPLEXES):
         front = GraphFilter(signal, dual=dual, method=method)
     else:
         front = ImageFilter(signal, dual=dual, method=method)
@@ -521,17 +558,19 @@ def bands(
 
 
 def persistence_diagram(
-    signal: ArrayLike | GraphWithFaces,
+    signal: ArrayLike | GraphWithFaces | CellComplex,
     *,
     method: str = "auto",
 ) -> list[NDArray[np.float64]]:
     """Persistence diagrams of an array or a graph signal, as ``(n, 2)`` arrays.
 
-    The first diagram is always ``H0`` (essential class included).  The second is
-    the top-degree one: ``H1`` for graphs and 1-D/2-D arrays, ``H2`` for 3-D
-    arrays.
+    The first diagram, of the minima, is always ``H0`` (essential class
+    included).  The second, of the maxima, is the top-degree one: ``H1`` for
+    graphs and images, ``H2`` for volumes, ``H_{d-1}`` for ``d``-dimensional
+    arrays (``H0`` again for 1-D signals, read off from the maxima).  The middle
+    degrees of three or more dimensions are not computed.
     """
-    if isinstance(signal, GraphWithFaces):
+    if isinstance(signal, COMPLEXES):
         return GraphFilter(signal, method=method).diagrams()
     array = np.ascontiguousarray(signal, dtype=np.float64)
     primal = ImageFilter(array, method=method).diagram(reduced=False)

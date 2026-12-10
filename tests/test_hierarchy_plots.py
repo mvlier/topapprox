@@ -15,7 +15,12 @@ import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.contour import ContourSet  # noqa: E402
 from matplotlib.path import Path  # noqa: E402
 
-from topapprox.plotting import _merge_tree_layout  # noqa: E402
+from topapprox.plotting import (  # noqa: E402
+    _deepest_sample,
+    _merge_tree_layout,
+    _Section,
+    _shown,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -169,11 +174,99 @@ def test_one_dimensional_lakes(dual, shape):
         np.testing.assert_allclose(line.get_xdata(), [members[0] - 0.5, members[-1] + 0.5])
 
 
-def test_hierarchy_plot_rejects_other_shapes():
-    hierarchy = ta.ImageFilter(image(11, (6, 7, 8))).basin_hierarchy(0.1)
-    with pytest.raises(ValueError, match="one- and two-dimensional"):
-        ta.plot_basin_hierarchy(hierarchy)
-    ta.plot_merge_tree(hierarchy)  # the tree itself has no shape
+# --------------------------------------------------------------------------
+# Sections of arrays with more axes
+
+
+SECTIONS = [None, np.s_[3], np.s_[:, 4], np.s_[..., 5], np.s_[1:6, 2, 2:7], np.s_[2, 3]]
+SECTION_IDS = ["default", "first", "second", "ellipsis", "cropped", "line"]
+
+
+def ringed(marker):
+    face = marker.get_markerfacecolor()
+    return isinstance(face, str) and face == "none"
+
+
+@pytest.mark.parametrize("smooth", [True, False])
+@pytest.mark.parametrize("dual", [False, True])
+@pytest.mark.parametrize("section", SECTIONS, ids=SECTION_IDS)
+def test_sections_show_where_basins_meet_them(section, dual, smooth):
+    values = image(11, (6, 7, 8))
+    h = ta.ImageFilter(values, dual=dual).basin_hierarchy(0.05)
+    ax = ta.plot_basin_hierarchy(h, fill=0, smooth=smooth, section=section)
+    view = _Section(h, section, through=_deepest_sample(h, _shown(h, None)))
+    if section is None:  # through the birth of the most persistent basin
+        finite = np.where(~h.is_root & np.isfinite(h.persistence), h.persistence, -np.inf)
+        deepest = np.unravel_index(h.node_ids[np.argmax(finite)], h.shape)
+        assert view.index[0] == deepest[0]
+    assert ax.get_title() == f"section {view.label}"
+
+    def cut(mask):
+        return mask[view.index].reshape(view.shape)
+
+    drawn = [v for v in np.argsort(h.depth, kind="stable")
+             if not h.is_root[v] and cut(h.mask(v)).any()]
+    outlines = by_gid(ax, "outline")
+    assert sorted(outlines) == sorted(drawn)
+    if len(view.shape) == 2:
+        rows, cols = np.indices(view.shape)
+        centres = np.column_stack([cols.ravel(), rows.ravel()]).astype(float)
+        for v in drawn:
+            np.testing.assert_array_equal(enclosed(outlines[v], centres), cut(h.mask(v)).ravel())
+    else:
+        level = -h.death if dual else h.death
+        for v in drawn:
+            members = np.flatnonzero(cut(h.mask(v)))
+            np.testing.assert_allclose(outlines[v].get_xdata(), [members[0] - 0.5, members[-1] + 0.5])
+            assert np.allclose(outlines[v].get_ydata(), level[v])
+
+    # A basin born in the section has a dot there; one born elsewhere a ring
+    # at its lowest point in the section (highest, if dual).
+    filtration = cut(-values if dual else values)
+    marks = by_gid(ax, "birth")
+    for v in drawn:
+        point = np.unravel_index(h.node_ids[v], h.shape)
+        inside = all(item == c if isinstance(item, int) else item.start <= c < item.stop
+                     for item, c in zip(view.index, point))
+        if inside:
+            local = tuple(c - item.start for item, c in zip(view.index, point)
+                          if isinstance(item, slice) and item.stop - item.start > 1)
+            assert not ringed(marks[v])
+        else:
+            region = np.where(cut(h.mask(v)), filtration, np.inf)
+            local = np.unravel_index(np.argmin(region), view.shape)
+            assert ringed(marks[v])
+        x, y = marks[v].get_xydata()[0]
+        if len(view.shape) == 2:
+            assert (y, x) == local
+        else:
+            assert (x, y) == (local[0], cut(values)[local])
+
+
+def test_sections_of_four_dimensions_and_crops():
+    h = ta.ImageFilter(image(12, (5, 6, 7, 8))).basin_hierarchy(0.1)
+    ax = ta.plot_basin_hierarchy(h, section=np.s_[2, 3])
+    assert ax.get_title() == "section [2, 3, :, :]"
+    assert ax.get_images()[0].get_array().shape == (7, 8)
+    ax = ta.plot_basin_hierarchy(h, section=np.s_[1, :, 4])
+    assert ax.get_images()[0].get_array().shape == (6, 8)
+    flat = ta.ImageFilter(image(13)).basin_hierarchy(0.1)
+    assert ta.plot_basin_hierarchy(flat).get_title() == ""  # nothing is cut
+    ax = ta.plot_basin_hierarchy(flat, section=np.s_[5:15, 10:])
+    assert ax.get_title() == "section [5:15, 10:30]"
+    assert ax.get_images()[0].get_array().shape == (10, 20)
+
+
+def test_bad_sections():
+    h = ta.ImageFilter(image(11, (6, 7, 8))).basin_hierarchy(0.1)
+    with pytest.raises(ValueError, match="at most two axes"):
+        ta.plot_basin_hierarchy(h, section=np.s_[:, :])
+    for bad in (np.s_[1, 2, 3, 4], np.s_[::2], np.s_[9], np.s_[..., 1, ...], np.s_[2:2]):
+        with pytest.raises(IndexError):
+            ta.plot_basin_hierarchy(h, section=bad)
+    with pytest.raises(ValueError, match="not to graphs"):
+        ta.plot_basin_hierarchy(graph_hierarchy(3, False), section=np.s_[0])
+    ta.plot_merge_tree(h)  # the tree itself has no shape
 
 
 # --------------------------------------------------------------------------

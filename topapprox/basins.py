@@ -64,7 +64,8 @@ class BasinHierarchy:
     virtual point at infinity) and ``saddle`` the samples where they merge into
     their parents, ``-1`` for the root and other essential nodes, and for
     basins that merge at a face of a graph. ``graph`` is the
-    :class:`~topapprox.graph.GraphWithFaces` the signal lives on, if any;
+    :class:`~topapprox.graph.GraphWithFaces` or
+    :class:`~topapprox.graph.CellComplex` the signal lives on, if any;
     ``GraphFilter`` supplies it, except for graphs made from arrays. Feature means and variances always use ``signal``. The
     finite feature table encodes essential persistence/fill volume as zero and
     supplies ``is_root`` and ``is_essential`` flags. Graphs with multiple holes

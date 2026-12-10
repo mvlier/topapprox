@@ -107,7 +107,7 @@ def test_filtering_a_random_graph(method):
     assert filtered.shape == signal.shape
     assert np.abs(filtered - signal).max() < 0.2
 
-    both = ta.filter(graph, 0.2, order="01", method=method)
+    both = ta.filter(graph, 0.2, method=method)
     assert both.shape == signal.shape
 
     # Filtering removes every H0 feature below the threshold.

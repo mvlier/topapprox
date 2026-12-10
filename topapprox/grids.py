@@ -1,9 +1,9 @@
 """Regular-grid geometry: neighbourhoods, sweep edges and cell complexes.
 
 A signal sampled on a ``d``-dimensional grid is filtered through the merge tree
-of its *primal* graph (the ``2d`` axis-aligned neighbours).  Filtering the
-``1``-dimensional features of the same signal amounts to filtering the ``0``-th
-features of ``-signal`` on the *dual* graph: full ``3^d - 1`` connectivity plus a
+of its *primal* graph (the ``2d`` axis-aligned neighbours): its minima, ``H0``.
+Its maxima, which carry the top degree ``H_{d-1}`` by Alexander duality, are the
+minima of ``-signal`` on the *dual* graph: full ``3^d - 1`` connectivity plus a
 single point at infinity that all boundary cells attach to.
 """
 

@@ -67,23 +67,23 @@ def test_2d_case(method):
 
 def test_one_shot_matches_step_by_step(method):
     assert np.array_equal(
-        ta.filter(IMAGE_2D, 1.5, order="01", method=method), FILTERED_H0_H1
+        ta.filter(IMAGE_2D, 1.5, method=method), FILTERED_H0_H1
     )
-    assert np.array_equal(ta.filter(IMAGE_2D, 1.5, order="0", method=method), FILTERED_H0)
-    assert np.array_equal(ta.filter(IMAGE_2D, 1.5, order="", method=method), IMAGE_2D)
+    assert np.array_equal(ta.filter(IMAGE_2D, 1.5, order="minima", method=method), FILTERED_H0)
+    assert np.array_equal(ta.filter(IMAGE_2D, 1.5, order=(), method=method), IMAGE_2D)
 
 
 def test_per_degree_thresholds(method):
-    paired = ta.filter(IMAGE_2D, (1.5, 0.0), order="01", method=method)
+    paired = ta.filter(IMAGE_2D, (1.5, 0.0), method=method)
     assert np.array_equal(paired, FILTERED_H0)
     assert np.array_equal(
-        ta.filter(IMAGE_2D, {0: 1.5, 1: 1.5}, order="01", method=method),
+        ta.filter(IMAGE_2D, {"minima": 1.5, "maxima": 1.5}, order=("minima", "maxima"),
+                  method=method),
         FILTERED_H0_H1,
     )
 
 
-def test_rejects_unsupported_shapes():
-    with pytest.raises(ValueError):
-        ta.ImageFilter(np.zeros((2, 2, 2, 2)))
-    with pytest.raises(ValueError):
-        ta.filter(IMAGE_2D, 1.0, order="02")
+def test_rejects_bad_orders():
+    for order in ("01", "0", ("minima", "H1")):
+        with pytest.raises(ValueError, match="'minima' and 'maxima'"):
+            ta.filter(IMAGE_2D, 1.0, order=order)

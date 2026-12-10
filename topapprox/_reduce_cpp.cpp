@@ -125,45 +125,74 @@ nb::tuple as_tuple(MergeForest forest) {
                           forest.root);
 }
 
-/// Neighbour offsets of a `Dim`-dimensional grid, as signed steps per axis.
+/// Neighbour steps of a grid with the given extents, flattened row by row.
 ///
-/// Primal: the 2 * Dim axis-aligned steps.  Dual: all 3^Dim - 1 non-zero steps.
-/// The enumeration matches `topapprox.grids.neighbour_steps`.
-template <int Dim>
-std::vector<std::array<int, Dim>> neighbour_steps(bool dual) {
-    std::vector<std::array<int, Dim>> steps;
+/// Primal: the 2 * dim axis-aligned steps.  Dual: all 3^dim - 1 non-zero steps,
+/// the last axis varying fastest.  The enumeration matches
+/// `topapprox.grids.neighbour_steps`, except that steps moving along an axis of
+/// extent 1 are dropped: no cell has such a neighbour.
+std::vector<int> neighbour_steps(const std::vector<Index>& extent, bool dual) {
+    const std::size_t dim = extent.size();
+    std::vector<int> steps;
+    std::vector<int> step(dim, 0);
+    const auto keep = [&]() {
+        for (std::size_t axis = 0; axis < dim; ++axis) {
+            if (step[axis] != 0 && extent[axis] < 2) {
+                return;
+            }
+        }
+        steps.insert(steps.end(), step.begin(), step.end());
+    };
+
     if (!dual) {
-        for (int axis = 0; axis < Dim; ++axis) {
+        for (std::size_t axis = 0; axis < dim; ++axis) {
             for (int direction : {-1, 1}) {
-                std::array<int, Dim> step{};
+                std::fill(step.begin(), step.end(), 0);
                 step[axis] = direction;
-                steps.push_back(step);
+                keep();
             }
         }
         return steps;
     }
 
-    int count = 1;
-    for (int axis = 0; axis < Dim; ++axis) {
-        count *= 3;
-    }
-    for (int code = 0; code < count; ++code) {
-        std::array<int, Dim> step{};
-        int rest = code;
-        bool is_zero = true;
-        for (int axis = Dim - 1; axis >= 0; --axis) {
-            step[axis] = rest % 3 - 1;
-            rest /= 3;
-            is_zero = is_zero && step[axis] == 0;
+    std::fill(step.begin(), step.end(), -1);
+    for (;;) {
+        if (std::any_of(step.begin(), step.end(), [](int delta) { return delta != 0; })) {
+            keep();
         }
-        if (!is_zero) {
-            steps.push_back(step);
+        std::size_t axis = dim;  // odometer over {-1, 0, 1}^dim
+        for (;;) {
+            if (axis == 0) {
+                return steps;
+            }
+            --axis;
+            if (step[axis] < 1) {
+                ++step[axis];
+                break;
+            }
+            step[axis] = -1;
         }
     }
-    return steps;
 }
 
+/// Per-axis scratch storage: a fixed array when the dimension is known at
+/// compile time, a vector otherwise (`Dim == 0`).
+template <int Dim>
+struct AxisArray {
+    using Type = std::array<Index, Dim>;
+    static Type make(std::size_t) { return Type{}; }
+};
+
+template <>
+struct AxisArray<0> {
+    using Type = std::vector<Index>;
+    static Type make(std::size_t dim) { return Type(dim, 0); }
+};
+
 /// Sweep a regular grid vertex by vertex in `order` (increasing birth value).
+///
+/// `Dim` is the grid's dimension, or 0 to take it from `shape` at run time; the
+/// fixed-dimension instances only let the compiler unroll the per-axis loops.
 ///
 /// When `dual` is true the array carries one extra vertex at index `n_cells`,
 /// the point at infinity, which every boundary vertex is connected to.  Its
@@ -174,36 +203,36 @@ MergeForest reduce_grid_impl(const double* birth,
                              Index n_cells,
                              const std::vector<Index>& shape,
                              bool dual) {
-    std::array<Index, Dim> extent{};
-    std::array<Index, Dim> stride{};
-    for (int axis = 0; axis < Dim; ++axis) {
-        extent[axis] = shape[static_cast<std::size_t>(axis)];
+    const std::size_t dim = Dim > 0 ? static_cast<std::size_t>(Dim) : shape.size();
+    auto extent = AxisArray<Dim>::make(dim);
+    auto stride = AxisArray<Dim>::make(dim);
+    auto coordinate = AxisArray<Dim>::make(dim);
+    for (std::size_t axis = 0; axis < dim; ++axis) {
+        extent[axis] = shape[axis];
     }
-    stride[Dim - 1] = 1;
-    for (int axis = Dim - 2; axis >= 0; --axis) {
-        stride[axis] = stride[axis + 1] * extent[axis + 1];
+    stride[dim - 1] = 1;
+    for (std::size_t axis = dim - 1; axis > 0; --axis) {
+        stride[axis - 1] = stride[axis] * extent[axis];
     }
 
-    const auto steps = neighbour_steps<Dim>(dual);
-    std::vector<Index> offsets(steps.size());
-    for (std::size_t k = 0; k < steps.size(); ++k) {
-        Index offset = 0;
-        for (int axis = 0; axis < Dim; ++axis) {
-            offset += static_cast<Index>(steps[k][axis]) * stride[axis];
+    const std::vector<int> steps = neighbour_steps(shape, dual);
+    const std::size_t n_steps = steps.size() / dim;
+    std::vector<Index> offsets(n_steps, 0);
+    for (std::size_t k = 0; k < n_steps; ++k) {
+        for (std::size_t axis = 0; axis < dim; ++axis) {
+            offsets[k] += static_cast<Index>(steps[k * dim + axis]) * stride[axis];
         }
-        offsets[k] = offset;
     }
 
     const Index infinity = n_cells;  // index of the point at infinity
     MergeForest forest(static_cast<std::size_t>(dual ? n_cells + 1 : n_cells), birth);
 
-    std::array<Index, Dim> coordinate{};
-    std::array<Index, 27> arrived{};  // at most 3^3 - 1 neighbours, plus infinity
+    std::vector<Index> arrived(n_steps + 1);  // every neighbour, plus infinity
     for (Index i = 0; i < n_cells; ++i) {
         const Index vertex = order[i];
         Index rest = vertex;
         bool on_boundary = false;
-        for (int axis = 0; axis < Dim; ++axis) {
+        for (std::size_t axis = 0; axis < dim; ++axis) {
             coordinate[axis] = rest / stride[axis];
             rest %= stride[axis];
             on_boundary = on_boundary || coordinate[axis] == 0 ||
@@ -211,14 +240,16 @@ MergeForest reduce_grid_impl(const double* birth,
         }
 
         std::size_t count = 0;
-        for (std::size_t k = 0; k < steps.size(); ++k) {
-            bool inside = true;
-            for (int axis = 0; axis < Dim && inside; ++axis) {
-                const Index shifted = coordinate[axis] + steps[k][axis];
-                inside = shifted >= 0 && shifted < extent[axis];
-            }
-            if (!inside) {
-                continue;
+        for (std::size_t k = 0; k < n_steps; ++k) {
+            if (on_boundary) {  // away from the boundary every step stays inside
+                bool inside = true;
+                for (std::size_t axis = 0; axis < dim && inside; ++axis) {
+                    const Index shifted = coordinate[axis] + steps[k * dim + axis];
+                    inside = shifted >= 0 && shifted < extent[axis];
+                }
+                if (!inside) {
+                    continue;
+                }
             }
             const Index neighbour = vertex + offsets[k];
             if (birth[neighbour] > birth[vertex]) {
@@ -268,7 +299,7 @@ nb::tuple reduce_edges(const BirthArray& birth, const EdgeArray& edges) {
     return as_tuple(std::move(forest));
 }
 
-/// Build the merge tree of a signal sampled on a 1-D, 2-D or 3-D grid.
+/// Build the merge tree of a signal sampled on a regular grid of any dimension.
 nb::tuple reduce_grid(const BirthArray& birth,
                       const OrderArray& order,
                       const std::vector<Index>& shape,
@@ -286,6 +317,9 @@ nb::tuple reduce_grid(const BirthArray& birth,
         throw std::invalid_argument("order must list every grid cell exactly once.");
     }
 
+    if (shape.empty()) {
+        throw std::invalid_argument("shape must have at least one axis.");
+    }
     switch (shape.size()) {
         case 1:
             return as_tuple(reduce_grid_impl<1>(birth.data(), order.data(), n_cells, shape, dual));
@@ -294,7 +328,7 @@ nb::tuple reduce_grid(const BirthArray& birth,
         case 3:
             return as_tuple(reduce_grid_impl<3>(birth.data(), order.data(), n_cells, shape, dual));
         default:
-            throw std::invalid_argument("Only 1-D, 2-D and 3-D grids are supported.");
+            return as_tuple(reduce_grid_impl<0>(birth.data(), order.data(), n_cells, shape, dual));
     }
 }
 

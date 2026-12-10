@@ -67,6 +67,8 @@ FILTERS = [
     pytest.param(lambda: ta.ImageFilter(generic_image((9, 11), 1), dual=True), id="image-dual"),
     pytest.param(lambda: ta.ImageFilter(generic_image((4, 5, 4), 2)), id="volume"),
     pytest.param(lambda: ta.ImageFilter(generic_image((4, 5, 4), 3), dual=True), id="volume-dual"),
+    pytest.param(lambda: ta.ImageFilter(generic_image((4, 5, 3, 4), 4)), id="4d"),
+    pytest.param(lambda: ta.ImageFilter(generic_image((7, 8, 7, 8), 5), dual=True), id="4d-dual"),
     pytest.param(lambda: ta.GraphFilter(random_graph(4)), id="graph"),
     pytest.param(lambda: ta.GraphFilter(random_graph(5), dual=True), id="graph-dual"),
 ]
@@ -261,15 +263,20 @@ def test_rules(make):
         assert np.all(criterion(tree)[low])
 
 
-def test_one_shot_criteria_per_degree():
+def test_one_shot_criteria_for_minima_and_maxima():
     image = np.random.default_rng(3).random((10, 10))
     first = ta.ImageFilter(image).filter(area < 4)
     expected = ta.ImageFilter(first, dual=True).filter(0.2)
-    assert np.array_equal(ta.filter(image, {0: area < 4, 1: 0.2}), expected)
+    assert np.array_equal(ta.filter(image, {"minima": area < 4, "maxima": 0.2}), expected)
     assert np.array_equal(ta.filter(image, (area < 4, 0.2)), expected)
-    assert np.array_equal(ta.filter(image, area < 4, order="0"), first)
-    with pytest.raises(KeyError):
-        ta.filter(image, {0: 0.1})
+    assert np.array_equal(ta.filter(image, area < 4, order="minima"), first)
+    maxima_first = ta.ImageFilter(ta.ImageFilter(image, dual=True).filter(0.2)).filter(area < 4)
+    assert np.array_equal(ta.filter(image, (area < 4, 0.2), order=("maxima", "minima")),
+                          maxima_first)
+    with pytest.raises(KeyError, match="maxima"):
+        ta.filter(image, {"minima": 0.1})
+    with pytest.raises(ValueError, match="keyed by"):
+        ta.filter(image, {0: 0.1, 1: 0.1})
     with pytest.raises(ValueError):
         ta.filter(image, (0.1, 0.2, 0.3))
 

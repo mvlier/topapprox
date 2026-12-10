@@ -1,8 +1,9 @@
 """Backend discovery and the uniform kernel interface.
 
 A backend provides one primitive: build a merge tree from a list of edges.  The
-C++ backend adds a specialised grid sweep that skips materialising the edge
-list; the others get the same result by building it with NumPy.  Everything
+C++ and numba backends add a grid sweep, for grids of any dimension, that skips
+materialising the edge list; the Python reference gets the same result by
+building it with NumPy.  Everything
 else about a merge tree is derived in :mod:`topapprox.merge_tree`.
 
 All backends follow the same total order and the same merge rule, so they build
@@ -77,7 +78,10 @@ def _load(name: BackendName) -> Backend:
     if name == "cpp":
         module = import_module("._reduce_cpp", __package__)
         return Backend("cpp", module.reduce_edges, module.reduce_grid)
-    module = import_module("._reduce_numba" if name == "numba" else "._reduce_python", __package__)
+    if name == "numba":
+        module = import_module("._reduce_numba", __package__)
+        return Backend("numba", module.reduce_edges, module.reduce_grid)
+    module = import_module("._reduce_python", __package__)
     return Backend(name, module.reduce_edges)
 
 

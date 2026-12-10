@@ -19,6 +19,12 @@ The link works in two ways, chosen by ``mode``:
 otherwise, for instance under Jupyter's default inline backend.
 :meth:`BasinExplorer.select` highlights a basin from code, also for static
 figures.
+
+Arrays of three or more dimensions are shown as a two-dimensional section (see
+:func:`~topapprox.plotting.plot_basin_hierarchy`). In live mode the mouse wheel
+moves the section along its first fixed axis, and clicking the bar of a basin
+that misses the section moves the section through the basin's birth;
+:meth:`BasinExplorer.set_section` does either from code.
 """
 
 from __future__ import annotations
@@ -31,8 +37,11 @@ import uuid
 import numpy as np
 
 from .plotting import (
+    _deepest_sample,
     _graph_positions,
     _merge_tree_layout,
+    _present,
+    _Section,
     _shown,
     _signal_levels,
     plot_basin_hierarchy,
@@ -75,6 +84,7 @@ def explore_basin_hierarchy(
     hide=None,
     graph=None,
     pos=None,
+    section=None,
     mode: str = "auto",
     figsize=None,
     palette="tab10",
@@ -84,7 +94,8 @@ def explore_basin_hierarchy(
 ):
     """Linked views of a :class:`~topapprox.basins.BasinHierarchy`.
 
-    Draws the basins over the signal (left; 1-D, 2-D or a graph, as
+    Draws the basins over the signal (left; 1-D, 2-D, a section of an array
+    of more dimensions, or a graph, as
     :func:`~topapprox.plotting.plot_basin_hierarchy`) and the merge tree
     (right), and links them: pointing at a region, outline or bar highlights
     that basin in both views with the basins nested in it, fades unrelated
@@ -93,9 +104,9 @@ def explore_basin_hierarchy(
     it. One-dimensional signals share the value axis with the tree, so lakes
     line up with their bars.
 
-    ``hide``, ``graph``, ``pos``, ``palette``, ``labels`` and ``linewidths`` are
-    those of the plotting functions; other keywords (``cmap``, ``fill``,
-    ``smooth``, ``saddles``) go to the overlay. ``mode`` is ``"auto"``,
+    ``hide``, ``graph``, ``pos``, ``section``, ``palette``, ``labels`` and
+    ``linewidths`` are those of the plotting functions; other keywords
+    (``cmap``, ``fill``, ``smooth``, ``saddles``) go to the overlay. ``mode`` is ``"auto"``,
     ``"live"`` or ``"html"`` (see :mod:`topapprox.explorer`).
 
     Returns a :class:`BasinExplorer`. In a notebook, make it the last
@@ -106,7 +117,12 @@ def explore_basin_hierarchy(
     live = _live_backend() if mode == "auto" else mode == "live"
     h = hierarchy
     graph = h.graph if graph is None else graph
-    one_dimensional = graph is None and sum(n > 1 for n in h.shape) == 1
+    view = None
+    if graph is None:
+        view = _Section(h, section, through=_deepest_sample(h, _shown(h, hide)))
+    elif section is not None:
+        raise ValueError("section applies to arrays, not to graphs.")
+    one_dimensional = view is not None and len(view.shape) == 1
     if figsize is None:
         figsize = (13, 5) if one_dimensional else (13, 6)
     if live:
@@ -121,17 +137,25 @@ def explore_basin_hierarchy(
     overlay_ax, tree_ax = figure.subplots(1, 2, sharey=one_dimensional,
                                           gridspec_kw={"width_ratios": ratios})
     style = {"hide": hide, "palette": palette, "labels": labels, "linewidths": linewidths}
-    plot_basin_hierarchy(h, ax=overlay_ax, graph=graph, pos=pos, **style, **overlay)
+    plot_basin_hierarchy(h, ax=overlay_ax, graph=graph, pos=pos,
+                         section=None if view is None else view.index, **style, **overlay)
     plot_merge_tree(h, ax=tree_ax, **style)
     if one_dimensional:
-        (a, b), (c, d) = overlay_ax.dataLim.intervaly, tree_ax.get_ylim()
-        pad = 0.04 * (max(b, d) - min(a, c))
-        tree_ax.set_ylim(min(a - pad, c), max(b + pad, d))
         tree_ax.set_ylabel("")
-    # Keep a strip at the bottom for the description of the selected basin.
-    figure.tight_layout(rect=(0, min(0.6 / figure.get_figheight(), 0.3), 1, 1))
+        _share_values(overlay_ax, tree_ax)
+    # Keep a strip at the bottom for the description of the selected basin,
+    # one line longer for sections (where the basin is born).
+    strip = 0.8 if view is not None and len(view.grid_shape) > 2 else 0.6
+    figure.tight_layout(rect=(0, min(strip / figure.get_figheight(), 0.3), 1, 1))
     return BasinExplorer(h, figure, overlay_ax, tree_ax, hide=hide, graph=graph, pos=pos,
-                         live=live)
+                         live=live, view=view, overlay={**style, **overlay})
+
+
+def _share_values(overlay_ax, tree_ax):
+    """One value range for a 1-D overlay and the tree, whose y-axes are shared."""
+    (a, b), (c, d) = overlay_ax.dataLim.intervaly, tree_ax.get_ylim()
+    pad = 0.04 * (max(b, d) - min(a, c))
+    tree_ax.set_ylim(min(a - pad, c), max(b + pad, d))
 
 
 class BasinExplorer:
@@ -152,7 +176,7 @@ class BasinExplorer:
     """
 
     def __init__(self, hierarchy, figure, overlay_ax, tree_ax, *, hide=None, graph=None,
-                 pos=None, live=False):
+                 pos=None, live=False, view=None, overlay=None):
         h = hierarchy
         self.hierarchy = h
         self.figure = figure
@@ -163,6 +187,12 @@ class BasinExplorer:
         self.selected = None
         self._pinned = False
         self._graph = graph
+        self._overlay = {"hide": hide, **(overlay or {})}
+        self.section = None
+        self._present = np.ones(h.n_nodes, dtype=bool)
+        if graph is None:
+            self._set_view(view if view is not None else _Section(
+                h, None, through=_deepest_sample(h, self.shown)))
         self._xy = None if graph is None else _graph_positions(graph, pos, h.n_samples)
         if self._xy is not None:
             edges = np.asarray(graph.edges, dtype=np.int64).reshape(-1, 2)
@@ -185,11 +215,26 @@ class BasinExplorer:
         in_order[start + 1] = self.shown
         self._shown_before = np.cumsum(in_order)
 
+        self._collect()
+        self._info = figure.text(0.01, 0.01, "", fontsize=9, ha="left", va="bottom",
+                                 family="monospace")
+        self._connections = []
+        if live:
+            canvas = figure.canvas
+            self._connections = [
+                canvas.mpl_connect("motion_notify_event", self._on_move),
+                canvas.mpl_connect("button_press_event", self._on_click),
+                canvas.mpl_connect("figure_leave_event", self._on_leave),
+                canvas.mpl_connect("scroll_event", self._on_scroll),
+            ]
+
+    def _collect(self):
+        """Index the artists of both views by the nodes they draw."""
         # Artists of one node (gid "basin-<v>-<part>"), and collections whose
         # elements name their nodes by URL ("#basin-<v>-<part>").
         self._artists: dict[int, list] = {}
         self._collections = []
-        for ax in (overlay_ax, tree_ax):
+        for ax in (self.overlay_ax, self.tree_ax):
             for artist in ax.findobj():
                 match = _GID.fullmatch(artist.get_gid() or "")
                 if match:
@@ -211,16 +256,70 @@ class BasinExplorer:
                         if len(artist.get_facecolor()) else None,
                         np.broadcast_to(artist.get_linewidth(), nodes.shape).copy(),
                     ))
-        self._info = figure.text(0.01, 0.01, "", fontsize=9, ha="left", va="bottom",
-                                 family="monospace")
-        self._connections = []
-        if live:
-            canvas = figure.canvas
-            self._connections = [
-                canvas.mpl_connect("motion_notify_event", self._on_move),
-                canvas.mpl_connect("button_press_event", self._on_click),
-                canvas.mpl_connect("figure_leave_event", self._on_leave),
-            ]
+
+    # ------------------------------------------------------------------
+    # Sections
+    # ------------------------------------------------------------------
+
+    def _set_view(self, view):
+        self._view = view
+        self.section = view.index
+        self._present = _present(self.hierarchy, view.atoms)
+
+    def set_section(self, section=None, *, through=None):
+        """Show another section of the array, keeping the selection.
+
+        ``section`` is as for :func:`~topapprox.plotting.plot_basin_hierarchy`
+        and must leave as many axes as the current one. Alternatively,
+        ``through`` names a node: the current section's fixed axes then move
+        through the sample where that basin is born. Returns ``self``.
+        """
+        h = self.hierarchy
+        if self._graph is not None:
+            raise ValueError("A graph has no sections.")
+        if (section is None) == (through is None):
+            raise TypeError("Give either section or through.")
+        if through is not None:
+            section = self._through(int(through))
+        view = _Section(h, section)
+        if len(view.shape) != len(self._view.shape):
+            raise ValueError(f"The section must leave {len(self._view.shape)} axes, as before.")
+        selected, pinned = self.selected, self._pinned
+        self.select(None)
+        self.overlay_ax.clear()
+        plot_basin_hierarchy(h, ax=self.overlay_ax, section=view.index, **self._overlay)
+        if len(view.shape) == 1:
+            _share_values(self.overlay_ax, self.tree_ax)
+        self._set_view(view)
+        self._collect()
+        if selected is not None:
+            self.select(selected, pin=pinned)
+        elif self.figure.canvas is not None:
+            self.figure.canvas.draw_idle()
+        return self
+
+    def _through(self, node):
+        """The current section moved through the birth of ``node``."""
+        h = self.hierarchy
+        sample = int(h.node_ids[node])
+        if not 0 <= sample < h.n_samples:
+            raise ValueError(f"Node {node} is not born at a sample.")
+        point = np.unravel_index(sample, self._view.grid_shape)
+        return tuple(int(c) if isinstance(item, int) else item
+                     for c, item in zip(point, self.section))
+
+    def step(self, delta: int = 1):
+        """Move the section by ``delta`` along its first fixed axis. Returns ``self``."""
+        if self._graph is not None:
+            raise ValueError("A graph has no sections.")
+        index = list(self.section)
+        for axis, (item, n) in enumerate(zip(index, self._view.grid_shape)):
+            if isinstance(item, int) and n > 1:
+                index[axis] = int(np.clip(item + delta, 0, n - 1))
+                if index[axis] != item:
+                    self.set_section(tuple(index))
+                break
+        return self
 
     def __repr__(self):
         mode = "live" if self.live else "html"
@@ -314,6 +413,14 @@ class BasinExplorer:
         if inside > shown:
             nested += f", {inside - shown} hidden"
         lines.append(f"area {int(h.area[node])}   {nested}")
+        if self._graph is None and len(self._view.grid_shape) > 2:
+            sample = int(h.node_ids[node])
+            where = ("" if not 0 <= sample < h.n_samples else "born at "
+                     + str(tuple(int(c) for c in np.unravel_index(sample, self._view.grid_shape))))
+            if not self._present[node]:
+                where += ("; " if where else "") + "misses this section"
+            if where:
+                lines.append(where)
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
@@ -344,21 +451,21 @@ class BasinExplorer:
             return node if ends.min() - margin <= y <= ends.max() + margin else None
         if ax is not self.overlay_ax:
             return None
-        atoms = h.atom_id.ravel()
         if self._xy is not None:
             distance = np.hypot(self._xy[:, 0] - x, self._xy[:, 1] - y)
             vertex = int(np.argmin(distance))
             if distance[vertex] > self._reach:
                 return None
-            node = self._nearest[atoms[vertex]]
-        elif sum(n > 1 for n in h.shape) == 2:
-            rows, cols = h.atom_id.shape
+            node = self._nearest[h.atom_id.ravel()[vertex]]
+        elif len(self._view.shape) == 2:
+            rows, cols = self._view.shape
             row, col = int(round(y)), int(round(x))
             if not (0 <= row < rows and 0 <= col < cols):
                 return None
-            node = self._nearest[h.atom_id[row, col]]
+            node = self._nearest[self._view.atoms[row, col]]
         else:
-            signal = h.signal.ravel()
+            atoms = self._view.atoms.ravel()
+            signal = self._view.signal.ravel()
             i = int(round(x))
             if not 0 <= i < signal.size:
                 return None
@@ -383,8 +490,16 @@ class BasinExplorer:
         node = self.node_at(event.inaxes, event.xdata, event.ydata)
         if node is None or (self._pinned and node == self.selected):
             self.select(node)
-        else:
-            self.select(node, pin=True)
+            return
+        if self._graph is None and not self._present[node]:
+            h = self.hierarchy
+            if 0 <= h.node_ids[node] < h.n_samples:
+                self.set_section(through=node)
+        self.select(node, pin=True)
+
+    def _on_scroll(self, event):
+        if event.inaxes is self.overlay_ax and self._graph is None:
+            self.step(1 if event.button == "up" else -1)
 
     def _on_leave(self, event):
         if not self._pinned and self.selected is not None:

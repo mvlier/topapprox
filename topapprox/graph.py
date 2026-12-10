@@ -1,27 +1,32 @@
-"""Graphs with faces, and the two filtrations they carry.
+"""Graphs with faces, cell complexes, and the two filtrations they carry.
 
 A :class:`GraphWithFaces` is an embedded graph together with the 2-cells that
-fill it: ``faces`` are filled, ``holes`` are not.  It exposes the two edge lists
-the filters need:
+fill it: ``faces`` are filled, ``holes`` are not.  A :class:`CellComplex` is
+the same in any dimension, a volumetric mesh for instance: its top cells are
+filled, and its boundary components bound what is not.  Both expose the two
+edge lists the filters need:
 
 ``edges``
-    the 1-skeleton, whose merge tree gives the connected components (``H_0``).
+    the 1-skeleton, whose merge tree gives the minima: the connected
+    components of sub-level sets (``H_0``).
 ``dual_edges``
-    the 1-skeleton plus one apex per face and hole, cone-connected to the cell's
-    boundary.  Running the same merge-tree algorithm on ``-values`` there gives
-    the cycles (``H_1``).
+    the 1-skeleton plus one apex per cell and per hole or boundary component,
+    cone-connected to its vertices.  Running the same merge-tree algorithm on
+    ``-values`` there gives the maxima: the top degree, ``H_1`` of a graph with
+    faces and ``H_{d-1}`` of a ``d``-dimensional complex.
 """
 
 from __future__ import annotations
 
 import random
 from functools import cached_property
+from itertools import combinations
 from typing import Iterable, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
-__all__ = ["GraphWithFaces", "random_graph_with_faces", "sweep_order"]
+__all__ = ["CellComplex", "GraphWithFaces", "random_graph_with_faces", "sweep_order"]
 
 Polygon = Sequence[int]
 
@@ -176,7 +181,7 @@ class GraphWithFaces:
         pairs = np.concatenate((self._skeleton, _cone_edges(cells, apexes)))
         return sweep_order(-self.dual_values, _unique_edges(pairs, self.dual_values.shape[0]))
 
-    def with_signal(self, signal: ArrayLike) -> "GraphWithFaces":
+    def with_signal(self, signal: ArrayLike) -> GraphWithFaces:
         """The same cells and 1-skeleton, carrying a different vertex signal."""
         return GraphWithFaces(
             self.faces,
@@ -191,6 +196,171 @@ class GraphWithFaces:
         from .plotting import draw_graph
 
         return draw_graph(self, **kwargs)
+
+
+class CellComplex:
+    """A signal on the vertices of a cell complex of any dimension.
+
+    The complex is a union of filled top-dimensional ``cells`` (tetrahedra,
+    hexahedra, ...), meeting along shared faces, as in a volumetric mesh.  Its
+    minima are the components of sub-level sets (``H0``); its maxima, the
+    bounded components of super-level sets, carry the top degree ``H_{d-1}``
+    (cavities, for a volume), as for arrays and graphs with faces.
+
+    Parameters
+    ----------
+    cells
+        Vertex lists of the top cells.
+    signal
+        One value per vertex.
+    edges
+        The 1-skeleton, as ``(m, 2)`` vertex pairs.  Implied for simplices.
+    boundary
+        Vertex lists of the boundary components: the outer surface and the
+        surface around each hole of the domain.  Each gets a vertex at
+        ``+inf`` in the dual filtration, joined to its vertices, so that maxima
+        reaching the boundary are never enclosed.  Found automatically for
+        simplices.
+    simplicial
+        Set when the cells are simplices of one dimension (``d + 1`` vertices
+        each): the edges are then all pairs of vertices of a cell, the boundary
+        is made of the facets that lie on a single cell, and the cells need no
+        apex in the dual filtration.  :meth:`from_simplices` sets it.
+
+    Every vertex must lie on a cell: drop unreferenced vertices of a mesh
+    before building the complex.
+    """
+
+    def __init__(
+        self,
+        cells: Iterable[Sequence[int]],
+        signal: ArrayLike,
+        *,
+        edges: ArrayLike | None = None,
+        boundary: Iterable[Sequence[int]] | None = None,
+        simplicial: bool = False,
+    ) -> None:
+        self.cells = [np.asarray(cell, dtype=np.int64) for cell in cells]
+        self.simplicial = bool(simplicial)
+        self.signal = np.ascontiguousarray(signal, dtype=np.float64).ravel()
+        self.n_vertices = int(self.signal.shape[0])
+        if any(cell.size and (cell.min() < 0 or cell.max() >= self.n_vertices) for cell in self.cells):
+            raise ValueError("Cells reference vertices outside the signal.")
+        used = np.zeros(self.n_vertices, dtype=bool)
+        for cell in self.cells:
+            used[cell] = True
+        if not used.all():
+            stray = np.flatnonzero(~used)
+            raise ValueError(
+                f"{stray.size} vertices lie on no cell, e.g. {stray[:5].tolist()}; drop them "
+                "from the signal and renumber the cells."
+            )
+        if self.simplicial:
+            sizes = {cell.size for cell in self.cells}
+            if len(sizes) > 1:
+                raise ValueError("Simplicial cells must all have the same number of vertices.")
+            simplices = np.array(self.cells, dtype=np.int64).reshape(len(self.cells), -1)
+            if edges is None:
+                pairs = [simplices[:, [i, j]] for i, j in combinations(range(simplices.shape[1]), 2)]
+                edges = np.concatenate(pairs) if pairs else np.empty((0, 2), dtype=np.int64)
+            if boundary is None:
+                boundary = _simplicial_boundary(simplices)
+        elif edges is None or boundary is None:
+            raise ValueError(
+                "Cells other than simplices need explicit edges and boundary; "
+                "for simplices use CellComplex.from_simplices."
+            )
+        self.boundary = [np.asarray(component, dtype=np.int64) for component in boundary]
+        self._skeleton = _unique_edges(np.asarray(edges, dtype=np.int64), self.n_vertices)
+        if self._skeleton.size and int(self._skeleton.max()) >= self.n_vertices:
+            raise ValueError("Edges reference vertices outside the signal.")
+
+    @classmethod
+    def from_simplices(cls, simplices: ArrayLike, signal: ArrayLike) -> CellComplex:
+        """A simplicial complex: triangles, tetrahedra, ..., one per row of ``simplices``."""
+        return cls(np.asarray(simplices, dtype=np.int64), signal, simplicial=True)
+
+    def __repr__(self) -> str:
+        return (
+            f"CellComplex(n_vertices={self.n_vertices}, n_edges={len(self._skeleton)}, "
+            f"n_cells={len(self.cells)}, n_boundary_components={len(self.boundary)}, "
+            f"simplicial={self.simplicial})"
+        )
+
+    @cached_property
+    def edges(self) -> NDArray[np.int64]:
+        """1-skeleton edges, ordered for a sweep over :attr:`signal`."""
+        return sweep_order(self.signal, self._skeleton)
+
+    @cached_property
+    def _apex_cells(self) -> tuple[list, NDArray[np.float64]]:
+        cells = [] if self.simplicial else list(self.cells)
+        values = [float(self.signal[cell].max()) for cell in cells]
+        return cells + self.boundary, np.asarray(values + [np.inf] * len(self.boundary))
+
+    @cached_property
+    def dual_values(self) -> NDArray[np.float64]:
+        """Vertex values extended by one entry per apex; boundary apexes sit at ``+inf``."""
+        return np.concatenate((self.signal, self._apex_cells[1]))
+
+    @cached_property
+    def dual_edges(self) -> NDArray[np.int64]:
+        """Skeleton plus apex cones, ordered for a sweep over ``-dual_values``."""
+        cells, _ = self._apex_cells
+        apexes = self.n_vertices + np.arange(len(cells), dtype=np.int64)
+        pairs = np.concatenate((self._skeleton, _cone_edges(cells, apexes)))
+        return sweep_order(-self.dual_values, _unique_edges(pairs, self.dual_values.shape[0]))
+
+    def with_signal(self, signal: ArrayLike) -> CellComplex:
+        """The same cells, skeleton and boundary, carrying a different vertex signal."""
+        return CellComplex(self.cells, signal, edges=self._skeleton, boundary=self.boundary,
+                           simplicial=self.simplicial)
+
+
+def _components(n: int, pairs: NDArray[np.int64]) -> NDArray[np.int64]:
+    """Connected-component labels of ``n`` nodes joined by ``pairs``."""
+    label = np.arange(n, dtype=np.int64)
+    if pairs.size == 0:
+        return label
+    left, right = pairs[:, 0], pairs[:, 1]
+    while True:
+        low = np.minimum(label[left], label[right])
+        updated = label.copy()
+        np.minimum.at(updated, left, low)
+        np.minimum.at(updated, right, low)
+        updated = updated[updated]  # pointer jumping
+        while not np.array_equal(updated, updated[updated]):
+            updated = updated[updated]
+        if np.array_equal(updated, label):
+            return label
+        label = updated
+
+
+def _simplicial_boundary(simplices: NDArray[np.int64]) -> list[NDArray[np.int64]]:
+    """Vertex sets of the boundary components of a pure simplicial complex.
+
+    The boundary is made of the facets that lie on exactly one simplex; two
+    boundary facets belong to one component when they share a ridge.
+    """
+    n_simplices, size = simplices.shape
+    if n_simplices == 0 or size < 2:
+        return []
+    facets = np.sort(np.concatenate(
+        [np.delete(simplices, k, axis=1) for k in range(size)]), axis=1)
+    unique, counts = np.unique(facets, axis=0, return_counts=True)
+    outer = unique[counts == 1]
+    if outer.size == 0:
+        return []
+    if size == 2:  # the boundary of a graph: its vertices of degree one, each alone
+        return [row for row in outer]
+    ridges = np.concatenate([np.delete(outer, k, axis=1) for k in range(size - 1)])
+    owner = np.tile(np.arange(len(outer)), size - 1)
+    _, ridge_id = np.unique(ridges, axis=0, return_inverse=True)
+    order = np.argsort(ridge_id.ravel(), kind="stable")
+    same = ridge_id.ravel()[order][1:] == ridge_id.ravel()[order][:-1]
+    links = np.column_stack((owner[order][:-1][same], owner[order][1:][same]))
+    label = _components(len(outer), links)
+    return [np.unique(outer[label == root]) for root in np.unique(label)]
 
 
 def random_graph_with_faces(

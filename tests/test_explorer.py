@@ -297,3 +297,81 @@ def test_auto_mode_and_arguments():
     low, high = explorer.tree_ax.get_ylim()
     assert low <= signal.min() and high >= signal.max()
     assert explorer.overlay_ax.get_ylim() == (low, high)
+
+
+# --------------------------------------------------------------------------
+# Sections
+
+
+def volume_hierarchy(seed=31, dual=False):
+    volume = np.random.default_rng(seed).random((7, 9, 10))
+    return ta.ImageFilter(volume, dual=dual).basin_hierarchy(0.05)
+
+
+@pytest.mark.parametrize("dual", [False, True])
+def test_sections_point_at_their_basins(dual):
+    h = volume_hierarchy(dual=dual)
+    explorer = ta.explore_basin_hierarchy(h, section=np.s_[3], mode="html")
+    assert explorer.section == (3, slice(0, 9), slice(0, 10))
+    expected = innermost(h, explorer.shown, h.atom_id[3])
+    for row in range(9):
+        for col in range(10):
+            found = explorer.node_at(explorer.overlay_ax, col + 0.2, row - 0.2)
+            assert found == (None if expected[row, col] < 0 else expected[row, col])
+    assert "<svg" in explorer.to_html()
+
+
+def test_moving_the_section():
+    h = volume_hierarchy()
+    explorer = ta.explore_basin_hierarchy(h, mode="html")
+    first = explorer.section
+    assert isinstance(first[0], int)
+    explorer.select(int(np.flatnonzero(explorer.shown & ~h.is_root)[0]), pin=True)
+    selected = explorer.selected
+    explorer.step(1)
+    assert explorer.section[0] == min(first[0] + 1, 6)
+    assert explorer.selected == selected and explorer._pinned
+    assert explorer.overlay_ax.get_title() == f"section [{explorer.section[0]}, :, :]"
+    explorer.set_section(np.s_[0])
+    explorer.step(-1)
+    assert explorer.section[0] == 0  # clamped
+    expected = innermost(h, explorer.shown, h.atom_id[0])
+    rows, cols = np.nonzero(expected >= 0)
+    assert explorer.node_at(explorer.overlay_ax, cols[0], rows[0]) == expected[rows[0], cols[0]]
+    # Through a basin's birth; its description says where it is born.
+    absent = np.flatnonzero(explorer.shown & ~h.is_root & ~explorer._present)
+    v = int(absent[0])
+    assert "misses this section" in explorer.describe(v)
+    explorer.set_section(through=v)
+    born = np.unravel_index(h.node_ids[v], h.shape)
+    assert explorer.section[0] == born[0] and explorer._present[v]
+    assert f"born at {tuple(int(c) for c in born)}" in explorer.describe(v)
+    assert "misses" not in explorer.describe(v)
+    with pytest.raises(ValueError, match="2 axes"):
+        explorer.set_section(np.s_[1, 2])
+    with pytest.raises(TypeError):
+        explorer.set_section()
+    meshed = ta.explore_basin_hierarchy(ta.GraphFilter(mesh(5)[0]).basin_hierarchy(0.05), mode="html")
+    with pytest.raises(ValueError, match="no sections"):
+        meshed.step(1)
+    flat = ta.explore_basin_hierarchy(image_hierarchy(), mode="html")
+    flat.step(1)  # nothing is fixed in a 2-D image: nothing moves
+    assert flat.section == (slice(0, 18), slice(0, 22))
+
+
+def test_live_sections_follow_the_wheel_and_the_tree():
+    h = volume_hierarchy()
+    explorer = ta.explore_basin_hierarchy(h, section=np.s_[2], mode="live")
+    figure = explorer.figure
+    px, py = display_point(explorer.overlay_ax, 4, 4)
+    for button, expected in (("up", 3), ("up", 4), ("down", 3)):
+        event = MouseEvent("scroll_event", figure.canvas, px, py, button=button, step=1)
+        figure.canvas.callbacks.process("scroll_event", event)
+        assert explorer.section[0] == expected
+    # Clicking the bar of a basin that misses the section moves it there.
+    absent = np.flatnonzero(explorer.shown & ~h.is_root & ~explorer._present)
+    v = int(absent[0])
+    send(figure, "button_press_event", explorer.tree_ax, explorer._column[v],
+         (h.birth[v] + h.death[v]) / 2, button=1)
+    assert explorer.selected == v and explorer._pinned and explorer._present[v]
+    assert explorer.section[0] == np.unravel_index(h.node_ids[v], h.shape)[0]

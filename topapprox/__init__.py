@@ -14,15 +14,16 @@ Quick start::
 
     image = np.random.rand(256, 256)
 
-    ta.filter(image, 0.1)                          # low persistence: H0 then H1
+    ta.filter(image, 0.1)                          # low persistence: minima, then maxima
     f = ta.ImageFilter(image)                      # keep the merge tree for reuse
     f.filter((persistence < 0.1) & (area < 50))    # only shallow, small basins
     f.filter(persistence.rank() > 10)              # the ten deepest basins stay
     kept, removed = f.split(0.1)                   # the two add up to the image
     low, mid, high = f.bands([0.05, 0.2])          # features by persistence band
-    pd0, pd1 = ta.persistence_diagram(image)
+    pd0, pd1 = ta.persistence_diagram(image)       # H0 and the top degree
 
 The building blocks are :class:`GraphWithFaces` (a signal on an embedded graph),
+:class:`CellComplex` (a signal on a mesh of any dimension),
 :class:`ImageFilter` / :class:`GraphFilter` (filtration front ends),
 :class:`MergeTree` (the basin hierarchy, where the actual work happens) and
 :mod:`topapprox.criteria` (what to remove).
@@ -47,7 +48,7 @@ from .filters import (
 from .filters import (
     filter as filter,  # public, but not in __all__ (see below)
 )
-from .graph import GraphWithFaces, random_graph_with_faces
+from .graph import CellComplex, GraphWithFaces, random_graph_with_faces
 from .merge_tree import DIAGRAM_COLUMNS, MergeTree
 from .metrics import MergeHeightIndex
 from .plotting import (
@@ -71,6 +72,7 @@ __all__ = [
     "Criterion",
     "DIAGRAM_COLUMNS",
     "GraphFilter",
+    "CellComplex",
     "GraphWithFaces",
     "ImageFilter",
     "MergeTree",

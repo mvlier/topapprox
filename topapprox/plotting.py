@@ -314,11 +314,100 @@ def _inside(hierarchy, node, atoms):
     return (start[node] <= start[atoms]) & (start[atoms] < stop[node])
 
 
-def _subtree_boxes(hierarchy):
-    """Row and column bounds of every nested basin of a 2-D hierarchy."""
+class _Section:
+    """A one- or two-dimensional section through the grid of a hierarchy.
+
+    ``section`` indexes the hierarchy's array as NumPy does, with integers,
+    slices of step 1 and an ellipsis, for instance ``np.s_[12]`` or
+    ``np.s_[:, :, 30]``; it must leave at most two axes of extent above one,
+    which are kept, the others being dropped. ``None`` takes the whole array
+    when it has at most two such axes, and otherwise keeps the last two axes
+    and cuts the others through ``through``, a sample index.
+    """
+
+    def __init__(self, hierarchy, section=None, *, through=0):
+        h = hierarchy
+        shape = tuple(int(n) for n in h.shape)
+        if section is None:
+            if sum(n > 1 for n in shape) <= 2:
+                section = ()
+            else:
+                point = np.unravel_index(int(through), shape)
+                section = tuple(int(c) for c in point[:-2])
+        items = section if isinstance(section, tuple) else (section,)
+        if sum(item is Ellipsis for item in items) > 1:
+            raise IndexError("A section takes at most one ellipsis.")
+        if Ellipsis in items:
+            at = items.index(Ellipsis)
+            items = items[:at] + (slice(None),) * (len(shape) - len(items) + 1) + items[at + 1:]
+        if len(items) > len(shape):
+            raise IndexError(f"Too many indices for a section of shape {shape}.")
+        items = items + (slice(None),) * (len(shape) - len(items))
+        index, start, stop = [], [], []
+        for item, n in zip(items, shape):
+            if isinstance(item, slice):
+                first, last, step = item.indices(n)
+                if step != 1 or last <= first:
+                    raise IndexError("Section slices must be non-empty, with step 1.")
+                index.append(slice(first, last))
+            else:
+                position = int(item)
+                position += n if position < 0 else 0
+                if not 0 <= position < n:
+                    raise IndexError(f"Index {item} is out of range for an axis of extent {n}.")
+                first, last = position, position + 1
+                index.append(position)
+            start.append(first)
+            stop.append(last)
+        self.index = tuple(index)
+        self.grid_shape = shape
+        self.start, self.stop = np.array(start), np.array(stop)
+        self.kept = np.array([isinstance(item, slice) and b - a > 1
+                              for item, a, b in zip(index, start, stop)])
+        self.shape = tuple(int(b - a) for a, b, k in zip(start, stop, self.kept) if k) or (1,)
+        if len(self.shape) > 2:
+            raise ValueError(
+                f"A section must leave at most two axes of extent above one; {self.label} leaves "
+                f"{len(self.shape)}. Fix more axes, e.g. section=np.s_[{shape[0] // 2}]."
+            )
+        self.cut = any(isinstance(item, int) and n > 1 for item, n in zip(index, shape)) or any(
+            isinstance(item, slice) and (item.start > 0 or item.stop < n) for item, n in zip(index, shape)
+        )
+        self.signal = np.asarray(h.signal).reshape(shape)[self.index].reshape(self.shape)
+        self.atoms = np.asarray(h.atom_id).reshape(shape)[self.index].reshape(self.shape)
+
+    @property
+    def label(self) -> str:
+        parts = []
+        for item, n in zip(self.index, self.grid_shape):
+            if isinstance(item, slice):
+                parts.append(":" if (item.start, item.stop) == (0, n) else f"{item.start}:{item.stop}")
+            else:
+                parts.append(str(item))
+        return "[" + ", ".join(parts) + "]"
+
+    def place(self, samples):
+        """Section coordinates (one row per sample, NaN where not in the section)."""
+        samples = np.asarray(samples, dtype=np.int64)
+        size = int(np.prod(self.grid_shape))
+        ok = (samples >= 0) & (samples < size)
+        coords = np.array(np.unravel_index(np.where(ok, samples, 0), self.grid_shape)).T
+        ok &= ((coords >= self.start) & (coords < self.stop)).all(axis=1)
+        local = (coords - self.start)[:, self.kept].astype(float)
+        if not self.kept.any():  # a single sample
+            local = np.zeros((samples.size, 1))
+        local[~ok] = np.nan
+        return local
+
+
+def _subtree_boxes(hierarchy, atoms):
+    """Row and column bounds of every nested basin within a 2-D array of atoms.
+
+    Basins absent from ``atoms`` get the bounds ``(max, -1)``.
+    """
     h = hierarchy
-    rows, cols = np.indices(h.shape)
-    atoms = h.atom_id.ravel()
+    rows, cols = np.indices(atoms.shape)
+    atoms = atoms.ravel()
     bounds = []
     for coordinate in (rows.ravel(), cols.ravel()):
         low = np.full(h.n_nodes, np.iinfo(np.int64).max)
@@ -332,11 +421,49 @@ def _subtree_boxes(hierarchy):
     return np.column_stack(bounds)
 
 
-def _mark_basins(ax, colours, widths, nodes, births, saddles, *, labels, label_offset):
+def _present(hierarchy, atoms):
+    """Whether each node's region meets the samples whose atoms are given."""
+    h = hierarchy
+    count = np.bincount(np.ravel(atoms), minlength=h.n_nodes)
+    for level in reversed(h._levels[1:]):
+        np.add.at(count, h.parent[level], count[level])
+    return count > 0
+
+
+def _deepest_sample(hierarchy, shown):
+    """Where the most persistent drawn basin is born; the lowest sample if none is."""
+    h = hierarchy
+    candidates = shown & ~h.is_root & np.isfinite(h.persistence) & (h.node_ids < h.n_samples)
+    if candidates.any():
+        return int(h.node_ids[np.argmax(np.where(candidates, h.persistence, -np.inf))])
+    return int(np.argmin(_signal_levels(h, np.ravel(h.signal))))
+
+
+def _lowest_in_section(hierarchy, view, nodes):
+    """Index into ``view`` of the lowest sample of each node's region, -1 if absent."""
+    h = hierarchy
+    filtration = _signal_levels(h, view.signal.ravel())
+    start, stop = h._intervals
+    key = start[view.atoms.ravel()]
+    order = np.argsort(key, kind="stable")
+    low = np.searchsorted(key[order], start[nodes])
+    high = np.searchsorted(key[order], stop[nodes])
+    lowest = np.full(len(nodes), -1, dtype=np.int64)
+    for i, (a, b) in enumerate(zip(low, high)):
+        if b > a:
+            members = order[a:b]
+            lowest[i] = members[np.argmin(filtration[members])]
+    return lowest
+
+
+def _mark_basins(ax, colours, widths, nodes, births, saddles, *, labels, label_offset,
+                 hollow=None):
     """Dots where basins are born, crosses where they merge, node numbers.
 
     ``births`` and ``saddles`` hold one position per node, NaN where there is
-    nothing to draw; ``saddles`` is None to omit the crosses.
+    nothing to draw; ``saddles`` is None to omit the crosses. Nodes flagged in
+    ``hollow`` get a ring instead of a dot: in a section, the lowest point of a
+    basin born elsewhere.
     """
     import matplotlib.patheffects as effects
 
@@ -349,8 +476,11 @@ def _mark_basins(ax, colours, widths, nodes, births, saddles, *, labels, label_o
     for v in nodes:
         if not np.isfinite(births[v]).all():
             continue
+        ring = hollow is not None and hollow[v]
         ax.plot(*births[v], marker="o", markersize=4 + widths[v], color=colours[v],
-                markeredgecolor="white", markeredgewidth=0.8, linestyle="none", zorder=7,
+                markerfacecolor="none" if ring else colours[v],
+                markeredgecolor=colours[v] if ring else "white",
+                markeredgewidth=1.4 if ring else 0.8, linestyle="none", zorder=7,
                 gid=f"basin-{v}-birth")
         if labels:
             ax.annotate(str(v), tuple(births[v]), xytext=label_offset, textcoords="offset points",
@@ -358,16 +488,18 @@ def _mark_basins(ax, colours, widths, nodes, births, saddles, *, labels, label_o
                         path_effects=halo, gid=f"basin-{v}-label")
 
 
-def _draw_hierarchy_2d(ax, h, colours, widths, drawn, *, cmap, fill, smooth):
-    ax.imshow(h.signal, cmap=cmap, interpolation="nearest")
-    filtration = -h.signal if h.dual else h.signal
-    boxes = _subtree_boxes(h)
-    n_rows, n_cols = h.shape
+def _draw_hierarchy_2d(ax, h, view, colours, widths, drawn, *, cmap, fill, smooth):
+    ax.imshow(view.signal, cmap=cmap, interpolation="nearest")
+    filtration = -view.signal if h.dual else view.signal
+    boxes = _subtree_boxes(h, view.atoms)
+    n_rows, n_cols = view.shape
     for v in drawn:
         row0, row1, col0, col1 = boxes[v]
+        if row1 < 0:
+            continue  # the basin does not meet this section
         row0, col0 = max(row0 - 1, 0), max(col0 - 1, 0)
         row1, col1 = min(row1 + 2, n_rows), min(col1 + 2, n_cols)
-        inside = _inside(h, v, h.atom_id[row0:row1, col0:col1])
+        inside = _inside(h, v, view.atoms[row0:row1, col0:col1])
         if smooth:
             # The basin is the component below its death level: trace that level set,
             # pushing every other sample of the window above it.
@@ -391,14 +523,16 @@ def _draw_hierarchy_2d(ax, h, colours, widths, drawn, *, cmap, fill, smooth):
     ax.set_ylim(n_rows - 0.5, -0.5)
 
 
-def _draw_hierarchy_1d(ax, h, colours, widths, drawn, *, fill):
-    signal = h.signal.ravel()
-    atoms = h.atom_id.ravel()
+def _draw_hierarchy_1d(ax, h, view, colours, widths, drawn, *, fill):
+    signal = view.signal.ravel()
+    atoms = view.atoms.ravel()
     x = np.arange(signal.size)
     ax.plot(x, signal, color="0.2", linewidth=0.9, zorder=3)
     death = _signal_levels(h, h.death)
     for v in drawn:
         members = np.flatnonzero(_inside(h, v, atoms))
+        if members.size == 0:
+            continue  # the basin does not meet this section
         first, last = members[0], members[-1]
         part = slice(first, last + 1)
         level = death[v]
@@ -500,6 +634,7 @@ def plot_basin_hierarchy(
     hide=None,
     graph=None,
     pos=None,
+    section=None,
     cmap="gray",
     palette="tab10",
     fill=None,
@@ -520,6 +655,15 @@ def plot_basin_hierarchy(
       level set of the signal at the merge level, otherwise the pixel edges.
     * One-dimensional signals: each region is filled, like a lake, up to its
       merge level, drawn as a line across it.
+    * Arrays of three or more dimensions: a two-dimensional ``section``,
+      drawn as above. ``section`` indexes the array as NumPy does, with
+      integers, slices and an ellipsis, and must leave at most two axes, for
+      instance ``np.s_[12]`` (``array[12]``) or ``np.s_[:, :, 30]``. By default
+      the last two axes are kept and the others pass through the birth of the
+      most persistent drawn basin. A basin appears where its region meets the
+      section; one born elsewhere is marked by a ring at its lowest point in
+      the section (its highest, if dual), and saddles off the section are
+      omitted. Sections of one- and two-dimensional arrays crop them.
     * Graphs (``hierarchy.graph``, or ``graph``): the graph is drawn at the
       vertex positions ``pos`` (a dict or an ``(n, 2)`` array; a spring layout
       if omitted), faces shaded and vertices coloured by the signal with
@@ -544,9 +688,13 @@ def plot_basin_hierarchy(
     """
     h = hierarchy
     graph = h.graph if graph is None else graph
-    extent = [n for n in h.shape if n > 1]
-    if graph is None and (len(h.shape) > 2 or len(extent) > 2):
-        raise ValueError("plot_basin_hierarchy draws one- and two-dimensional signals and graphs.")
+    if graph is not None and section is not None:
+        raise ValueError("section applies to arrays, not to graphs.")
+    if graph is not None and not hasattr(graph, "faces"):
+        raise ValueError(
+            "plot_basin_hierarchy draws arrays and graphs with faces; a cell complex has no "
+            "picture here, but plot_merge_tree draws its hierarchy."
+        )
     shown = _shown(h, hide)
     colours = basin_colors(h, hide, palette=palette)
     widths = _basin_widths(h, linewidths, shown)
@@ -567,30 +715,40 @@ def plot_basin_hierarchy(
 
         births, crossings = place(h.node_ids), place(h.saddle)
         offset = (4, 4)
-    elif len(extent) == 2:
-        _draw_hierarchy_2d(ax, h, colours, widths, drawn, cmap=cmap,
-                           fill=0.15 if fill is None else fill, smooth=smooth)
-
-        def place(samples):
-            ok = (samples >= 0) & (samples < h.n_samples)
-            rows, cols = np.unravel_index(np.where(ok, samples, 0), h.shape)
-            return np.where(ok[:, None], np.column_stack((cols, rows)).astype(float), np.nan)
-
-        births, crossings = place(h.node_ids), place(h.saddle)
-        offset = (3, 3)
+        hollow = None
     else:
-        _draw_hierarchy_1d(ax, h, colours, widths, drawn, fill=0.35 if fill is None else fill)
-        signal = h.signal.ravel()
+        view = _Section(h, section, through=_deepest_sample(h, shown))
+        present = _present(h, view.atoms)
+        drawn = [v for v in drawn if present[v]]
+        nodes = nodes[present[nodes]]
+        births, crossings = view.place(h.node_ids), view.place(h.saddle)
+        hollow = np.zeros(h.n_nodes, dtype=bool)
+        hollow[drawn] = ~np.isfinite(births[drawn]).all(axis=1)
+        lowest = _lowest_in_section(h, view, np.flatnonzero(hollow))
+        signal = view.signal.ravel()
+        if len(view.shape) == 2:
+            _draw_hierarchy_2d(ax, h, view, colours, widths, drawn, cmap=cmap,
+                               fill=0.15 if fill is None else fill, smooth=smooth)
+            rows, cols = np.unravel_index(lowest, view.shape)
+            births[hollow] = np.column_stack((rows, cols))
+            births, crossings = births[:, ::-1], crossings[:, ::-1]  # as (x, y) = (col, row)
+            offset = (3, 3)
+        else:
+            _draw_hierarchy_1d(ax, h, view, colours, widths, drawn,
+                               fill=0.35 if fill is None else fill)
+            births[hollow, 0] = lowest
 
-        def place(samples):
-            ok = (samples >= 0) & (samples < h.n_samples)
-            index = np.where(ok, samples, 0)
-            return np.where(ok[:, None], np.column_stack((index, signal[index])).astype(float), np.nan)
+            def with_values(points):
+                ok = np.isfinite(points[:, 0])
+                index = np.where(ok, points[:, 0], 0).astype(np.int64)
+                return np.where(ok[:, None], np.column_stack((index, signal[index])), np.nan)
 
-        births, crossings = place(h.node_ids), place(h.saddle)
-        offset = (0, 5) if h.dual else (0, -11)
+            births, crossings = with_values(births), with_values(crossings)
+            offset = (0, 5) if h.dual else (0, -11)
+        if view.cut:
+            ax.set_title(f"section {view.label}", fontsize=10)
     _mark_basins(ax, colours, widths, nodes, births, crossings if saddles else None,
-                 labels=labels, label_offset=offset)
+                 labels=labels, label_offset=offset, hollow=hollow)
     return ax
 
 
