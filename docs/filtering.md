@@ -21,11 +21,13 @@ f.filter(volume < 1.5)               # basins that little water fills
 f.filter((persistence < 0.1) & (area < 50))   # only shallow *and* small basins
 f.filter(persistence.rank() > 10)    # all but the ten most persistent basins
 
-ta.filter(image, area < 20, order="01")       # components, then cycles
+ta.filter(image, area < 20)                   # minima, then maxima
 ```
 
 The notebook [Filtering_with_Criteria.ipynb](../notebook/Filtering_with_Criteria.ipynb)
-demonstrates criteria, rules, `split` and `bands` with figures.
+demonstrates criteria, rules, `split` and `bands` with figures, and
+[Volumes_and_Higher_Dimensions.ipynb](../notebook/Volumes_and_Higher_Dimensions.ipynb)
+volumes, four-dimensional arrays and tetrahedral meshes.
 
 ## What a filter does
 
@@ -53,6 +55,57 @@ criterion: the death level of the topmost removed basin above each vertex.
 Only basins of finite positive persistence can be removed. The essential basin
 (the root), essential basins around the holes of a graph, and vertices that
 never start a basin are ignored by every criterion.
+
+## Minima, maxima and dimensions
+
+A signal has two kinds of basins. Its *minima* are the components of sub-level
+sets, which carry `H0`. Its *maxima* are the components of super-level sets
+that stay away from the boundary of the domain; a filter for the maxima cuts
+them down instead of filling them up. The maxima are the minima of `-signal` on
+the *dual* filtration, which is what `dual=True` selects:
+
+| Domain | `dual=False`: minima | `dual=True`: maxima |
+| --- | --- | --- |
+| `d`-dimensional array | `H0`, `2d` axis neighbours | `H_{d-1}`, all `3^d - 1` neighbours, boundary attached to a point at infinity |
+| graph with faces | `H0` of the 1-skeleton | `H1`, through one apex per face and hole |
+| `d`-dimensional cell complex | `H0` of the 1-skeleton | `H_{d-1}`, through one apex per cell (none for simplices) and per boundary component |
+
+By Alexander duality a bounded component of a super-level set is a hole of
+the sub-level set: a cycle of an image, a cavity of a volume, in general a
+class of the top degree `H_{d-1}`. Both diagrams agree with cubical persistent
+homology (vertex-valued cubes), tested against CubicalRipser up to four
+dimensions and against GUDHI in five. In one dimension the maxima give `H0`
+again, read off from the other side.
+
+A volumetric mesh is a `CellComplex`: top cells (tetrahedra, hexahedra, ...)
+with a signal on their vertices. `CellComplex.from_simplices(simplices,
+signal)` takes the edges of the simplices as the 1-skeleton and finds the
+boundary components itself, from the facets lying on one simplex only; other
+cells need `edges` and `boundary` given. Every vertex must lie on a cell:
+drop the unused points of a mesh (inside a hole, say) and renumber the cells
+before building the complex. Each boundary component (the outer
+surface, and the surface around each hole of the domain) joins a vertex at
+`+inf` in the dual filtration, so maxima touching it are never enclosed, and a
+cavity of the domain itself is an essential class that no criterion removes.
+`GraphFilter`, `ta.filter`, `ta.bands` and `ta.persistence_diagram` take a
+`CellComplex` wherever they take a `GraphWithFaces`. The lower-star diagrams of
+a tetrahedral mesh agree with GUDHI's, and a grid given as a complex of cubes
+gives the same trees as `ImageFilter`.
+
+`ImageFilter` takes arrays with any number of axes. The minima cost `2d`
+neighbour visits per sample and the maxima `3^d - 1`, which is 80 in four
+dimensions and 242 in five; the C++ and numba kernels sweep the grid without
+listing edges, while the Python reference lists them all and is meant for small
+grids only.
+
+**The middle degrees are out of reach.** For `d >= 3` the classes of
+`H1, ..., H_{d-2}` (tunnels of a volume, for instance) do not form a tree under
+inclusion, and no filter here selects or removes them. They are not protected
+either: filtering the minima and maxima changes them by at most the sup-norm
+change, by the stability theorem, and in practice hardly at all. On noisy
+`30^3` volumes, filtering `H0` and `H2` at levels `0.003` and `0.01` moved the
+`H1` diagram by at most `0.0004` in bottleneck distance, and left all but at
+most one of its pairs of persistence below `epsilon` in place.
 
 ## Attributes
 
@@ -158,12 +211,14 @@ a rule:
 | `f.split(criterion)` | `(kept, removed)`, adding up to the signal |
 | `f.bands([c1, c2, ...])`, `ta.bands(signal, [c1, ...])` | Features removed by successive criteria |
 | `f.tree.filter(criterion)`, `f.tree.removed_basins(criterion)` | Per tree vertex |
-| `ta.filter(signal, criterion, order="01")` | One-shot filtering |
+| `ta.filter(signal, criterion, order=("minima", "maxima"))` | One-shot filtering |
 
-In the one-shot function, `criterion` can be a mapping `{0: c0, 1: c1}` or a
-pair `(c0, c1)`, one criterion per degree. Each step of `order` builds the merge
-tree of the previous step's output, so the guarantees above hold per step; the
-second step may change the diagram of the first degree.
+The one-shot function fills the minima and then cuts down the maxima of the
+result; `order="maxima"` does the maxima only, `("maxima", "minima")` swaps the
+steps. `criterion` can be a mapping `{"minima": c0, "maxima": c1}` or a pair
+`(c0, c1)`, one criterion per side. Each step builds the merge tree of the
+previous step's output, so the guarantees above hold per step; the second step
+may change the diagram of the first.
 
 `from topapprox import *` leaves out `filter`, which would shadow Python's
 built-in; call it as `ta.filter`.

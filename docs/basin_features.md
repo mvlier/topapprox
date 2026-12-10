@@ -56,6 +56,9 @@ ta.plot_merge_tree(h, ax=right, hide=hide)      # the same hierarchy as a tree
 
 g = ta.GraphFilter(graph).basin_hierarchy(0.1)  # keeps its graph
 ta.plot_basin_hierarchy(g, pos=positions)       # dict or (n, 2) array of vertex positions
+
+v = ta.ImageFilter(volume).basin_hierarchy(0.1)
+ta.plot_basin_hierarchy(v, section=np.s_[:, 30])  # the basins cut by volume[:, 30]
 ```
 
 `plot_basin_hierarchy` draws every basin other than the root as the region
@@ -72,6 +75,15 @@ the regions nest as the hierarchy does.
   signal. Each region fills the faces all of whose vertices it contains and is
   outlined by its edges that do not lie between two such faces; vertices with
   no edge inside the region are ringed.
+- On arrays of three or more dimensions a two-dimensional `section` is drawn
+  as above. It indexes the array as NumPy does (`np.s_[12]` for `volume[12]`,
+  `np.s_[:, :, 30]`, with slices to crop) and must leave at most two axes; by
+  default the last two axes are kept and the others pass through the birth of
+  the most persistent drawn basin. Each basin appears where its region meets
+  the section. A basin born elsewhere is marked by a ring at its lowest point
+  in the section (highest, if dual) instead of a dot, and saddles off the
+  section are left out. The title names the section.
+- Cell complexes have no overlay; `plot_merge_tree` draws their hierarchy.
 
 Dots mark where basins are born, crosses where they merge, and numbers are
 compact node indices. `plot_merge_tree` draws each basin as a bar from its
@@ -128,6 +140,15 @@ The default, `"auto"`, picks `"live"` when pyplot's backend is interactive and
 y)` gives the basin under a data point of either axes: the innermost drawn
 basin containing the pixel, the nearest graph vertex, or the 1-D lake, and the
 bar of the tree.
+
+On arrays of three or more dimensions the overlay is a `section`, as above,
+and the description adds where the basin is born, or that it misses the
+section. `explorer.set_section(np.s_[20])` shows another section and
+`explorer.set_section(through=v)` moves the fixed axes through the birth of
+basin `v`; `explorer.step(k)` moves along the first fixed axis. In live mode
+the mouse wheel steps through sections, and clicking the bar of a basin that
+misses the section moves the section to it. A saved HTML view keeps the section
+it was made with.
 
 ## Attributes, pooling and projection
 

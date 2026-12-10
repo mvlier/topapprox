@@ -1,5 +1,30 @@
 # Migration notes
 
+## Arrays of any dimension; minima and maxima
+
+`ImageFilter` accepts arrays with any number of axes, and the C++ and numba
+backends sweep such grids without listing edges. Because the second filtration
+of a `d`-dimensional array carries `H_{d-1}` (cavities for volumes), not `H1`,
+the one-shot function names the two sides by the extrema they remove:
+
+| Old | New |
+| --- | --- |
+| `ta.filter(signal, c, order="01")` | `ta.filter(signal, c)`, or `order=("minima", "maxima")` |
+| `ta.filter(signal, c, order="0")` | `ta.filter(signal, c, order="minima")` |
+| `ta.filter(signal, c, order="1")` | `ta.filter(signal, c, order="maxima")` |
+| `ta.filter(signal, {0: c0, 1: c1})` | `ta.filter(signal, {"minima": c0, "maxima": c1})` |
+| `ta.filter(signal, (c0, c1))` | unchanged: the pair is `(minima, maxima)` |
+
+`dual=True` keeps its meaning (the maxima), and `persistence_diagram` still
+returns `[H0, top degree]`. See [Minima, maxima and
+dimensions](filtering.md#minima-maxima-and-dimensions).
+
+Also new: `CellComplex` (volumetric meshes, accepted wherever a
+`GraphWithFaces` is), and `section=` in `plot_basin_hierarchy` and
+`explore_basin_hierarchy` for arrays of three or more dimensions, with
+`BasinExplorer.set_section` and `step`. `plot_basin_hierarchy` no longer
+rejects such arrays.
+
 ## From persistence thresholds to criteria
 
 Filtering is no longer tied to persistence: what a filter removes is a
@@ -9,7 +34,7 @@ method name.
 
 | Old | New |
 | --- | --- |
-| `ta.low_pers_filter(signal, eps, order="01")` | `ta.filter(signal, eps, order="01")` |
+| `ta.low_pers_filter(signal, eps, order="01")` | `ta.filter(signal, eps)` |
 | `f.low_pers_filter(eps)` | `f.filter(eps)` |
 | `f.low_pers_filter(eps, size_range=(lo, hi))` | `f.filter((persistence < eps) & area.between(lo, hi))` |
 | `tree.low_pers_filter(eps)` | `tree.filter(eps)` |
@@ -33,8 +58,8 @@ always takes the tree's first `n_samples` vertices as its samples, which is why
 `sample_vertices` is gone: relabel the signal instead.
 
 New: `rule="max"` for criteria that may select a basin while sparing one
-inside it, attribute arithmetic and `rank()`, per-degree criteria in
-`ta.filter` (`{0: c0, 1: c1}` or `(c0, c1)`), and `split` / `bands` /
+inside it, attribute arithmetic and `rank()`, separate criteria for minima and
+maxima in `ta.filter` (`{"minima": c0, "maxima": c1}` or `(c0, c1)`), and `split` / `bands` /
 `ta.bands`, which decompose the signal into parts carrying exactly the
 persistence pairs of the basins kept or removed.
 
@@ -91,11 +116,11 @@ to change. This page maps the old names onto the new ones.
    lpf = ta.PersistenceFilter().load_signal(img).low_pers_filter(eps, iteration_order="01")
 
    # after
-   lpf = ta.filter(img, eps, order="01")
+   lpf = ta.filter(img, eps)
    ```
 
-   `epsilon` may be a scalar, a `(eps_H0, eps_H1)` pair, or a mapping keyed by
-   `0`/`1`. The per-run caching went away; hold on to an `ImageFilter` or
+   `epsilon` may be a scalar, a `(minima, maxima)` pair, or a mapping keyed by
+   `"minima"`/`"maxima"`. The per-run caching went away; hold on to an `ImageFilter` or
    `GraphFilter` instead — its merge tree is reused across thresholds.
 
 5. **`get_PD_gwf(F, H, signal)` became `persistence_diagram(graph_or_array)`**,

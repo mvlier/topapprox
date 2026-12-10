@@ -7,8 +7,9 @@
 
 `topapprox` is a Python package for persistent-homology-based filtering of scalar signals on:
 
-- 1D, 2D, and 3D arrays
+- arrays of any dimension: signals, images, volumes and beyond
 - graphs with faces
+- cell complexes of any dimension, such as tetrahedral meshes
 
 A topological filter removes selected features of a signal and leaves the rest of its topology untouched:
 
@@ -40,10 +41,10 @@ import topapprox as ta
 
 image = np.random.rand(256, 256)
 
-# One call: remove H0 features of persistence below 0.1, then H1 features.
-filtered = ta.filter(image, 0.1, order="01")
+# One call: fill the minima of persistence below 0.1, then cut down such maxima.
+filtered = ta.filter(image, 0.1)
 
-# Persistence diagrams as (birth, death) arrays.
+# Persistence diagrams as (birth, death) arrays: H0 and the top degree (H1 here).
 pd0, pd1 = ta.persistence_diagram(image)
 ```
 
@@ -161,12 +162,35 @@ filtered = graph_filter.filter(0.5)
 filtered_cycles = graph_filter.with_dual(True).filter(0.5)
 ```
 
+### Volumes, higher dimensions and meshes
+
+Arrays may have any number of axes. A filter reaches the *minima* (`H0`) and
+the *maxima*, which carry the top degree: `H1` of an image, `H2` (cavities) of
+a volume, `H_{d-1}` in general. The middle degrees, such as the tunnels of a
+volume, are out of reach of merge trees. A volumetric mesh is a `CellComplex`:
+
+```python
+volume = np.random.rand(64, 64, 64)
+smooth = ta.filter(volume, 0.1)                    # minima, then cavities
+pd0, pd2 = ta.persistence_diagram(volume)          # H0 and H2
+
+h = ta.ImageFilter(volume).basin_hierarchy(0.1)
+ta.plot_basin_hierarchy(h, section=np.s_[32])      # basins cut by the slice volume[32]
+
+# tetrahedra: (m, 4) vertex indices; values: one per vertex
+mesh = ta.CellComplex.from_simplices(tetrahedra, values)  # boundary found automatically
+ta.GraphFilter(mesh, dual=True).filter(0.1)
+```
+
+See [Minima, maxima and dimensions](docs/filtering.md#minima-maxima-and-dimensions)
+and the [volumes notebook](notebook/Volumes_and_Higher_Dimensions.ipynb).
+
 ## How it works
 
 | Module | Role |
 | --- | --- |
 | `topapprox.grids` | grid neighbourhoods and sweep edges |
-| `topapprox.graph` | `GraphWithFaces`: the primal and dual filtrations of a graph signal |
+| `topapprox.graph` | `GraphWithFaces` and `CellComplex`: the primal and dual filtrations of signals on graphs and meshes |
 | `topapprox.backends` | backend discovery; each kernel builds a merge tree from edges |
 | `topapprox.criteria` | basin attributes and the criteria built from them: what a filter removes |
 | `topapprox.merge_tree` | `MergeTree`: basin attributes, filtering, basins and diagrams, vectorised |
@@ -197,6 +221,7 @@ ta.ImageFilter(image, method="python")   # NumPy reference implementation
 - [Interactive Tutorial](notebook/Interactive_Tutorial_topapprox.ipynb)
 - [Filtering with criteria, rules and persistence bands](notebook/Filtering_with_Criteria.ipynb)
 - [BHT Basin Visualization](notebook/BHT_Basin_Visualization.ipynb)
+- [Volumes, higher dimensions and meshes](notebook/Volumes_and_Higher_Dimensions.ipynb)
 - [Reproducing Paper Examples](notebook/ExamplesInPaper.ipynb)
 - [API migration notes](docs/migration.md)
 - [Original paper on arXiv](https://arxiv.org/abs/2408.14109)
