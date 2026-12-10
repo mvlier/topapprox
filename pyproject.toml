@@ -123,7 +123,12 @@ target-version = "py310"
 # cp312-abi3 wheel. cibuildwheel detects that the abi3 wheel already covers
 # cp313 (and any later CPython), so it skips rebuilding for cp313 and instead
 # runs the test suite against the abi3 wheel on 3.13.
+# Linux wheels use cibuildwheel's default manylinux_2_28 image: NumPy ships no
+# manylinux2014 wheels since 2.3, so testing on manylinux2014 compiled NumPy.
 build = ["cp310-*", "cp311-*", "cp312-*", "cp313-*"]
 skip = ["pp*", "*-musllinux_*"]
-test-command = "python -m pytest {project}/tests -q -k 'not cripser'"
+# Tests needing optional packages (cripser, gudhi, matplotlib, ...) skip
+# themselves. Keep the command free of quotes: Windows runs it through cmd,
+# which passes single quotes on to pytest.
+test-command = "python -m pytest {project}/tests -q"
 test-requires = ["pytest>=8.2"]
