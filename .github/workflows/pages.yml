@@ -1,0 +1,61 @@
+name: pages
+
+# Publishes the interactive demo (web/) to GitHub Pages. The page runs the
+# package's Python files in Pyodide, so it is rebuilt when they change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "topapprox/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # The page runs the package's Python files without the C++ extension, so
+      # the check runs them the same way, from the source tree.
+      - name: Check the demo's Python against the package
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy pytest
+          python -c "import topapprox.backends as b; assert b.available_backends() == ('python',)"
+          python -m pytest tests/test_web_demo.py -q
+
+      - name: Build the site
+        run: python web/build.py _site
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>topapprox · interactive demo</title>
+  <meta name="description" content="Topological filtering of signals, images and volumes with merge trees, running in the browser.">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <h1>topapprox</h1>
+      <p>Topological filtering of signals, images and volumes, running in your browser</p>
+    </div>
+    <div class="status" id="status" data-state="loading">
+      <span class="dot"></span><span id="status-text">Starting Python…</span>
+    </div>
+    <nav class="links">
+      <a href="https://github.com/mvlier/topapprox">GitHub</a>
+      <a href="https://pypi.org/project/topapprox/">PyPI</a>
+      <a href="https://github.com/mvlier/topapprox/blob/main/docs/filtering.md">Guide</a>
+    </nav>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" data-tab="signals" aria-selected="true">1-D signals</button>
+    <button role="tab" data-tab="images" aria-selected="false">Images &amp; volumes</button>
+    <button role="tab" data-tab="hierarchy" aria-selected="false">Basin hierarchy</button>
+    <button role="tab" data-tab="about" aria-selected="false">About</button>
+  </nav>
+
+  <main>
+    <section class="tab" id="tab-signals" role="tabpanel">
+      <p class="intro">
+        A <em>basin</em> is born at a local minimum and dies where it merges into an older one; its
+        <em>persistence</em> is the difference. Filtering fills the basins a criterion selects up to
+        the level where they merge, and leaves every other basin exactly as it was.
+        <strong>Drag on the signal to draw your own.</strong>
+      </p>
+      <div class="layout">
+        <aside class="controls" id="signals-controls"></aside>
+        <div class="views" id="signals-views"></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-images" role="tabpanel" hidden>
+      <p class="intro">
+        The same filters on images and volumes. Minima are filled up, maxima cut down; for a
+        <var>d</var>-dimensional array the maxima are the classes of <var>H</var><sub><var>d</var>−1</sub>.
+        Open your own picture: it is processed here and never leaves your computer.
+      </p>
+      <div class="layout">
+        <aside class="controls" id="images-controls"></aside>
+        <div class="views" id="images-views"></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-hierarchy" role="tabpanel" hidden>
+      <p class="intro">
+        The basins nest: each one lies inside the basin it merges into. Point at a region or at a
+        bar of the merge tree to see the basin in both pictures; click to keep it selected.
+        Hide small or shallow basins to keep the picture readable.
+      </p>
+      <div class="layout">
+        <aside class="controls" id="hierarchy-controls"></aside>
+        <div class="views" id="hierarchy-views"></div>
+      </div>
+    </section>
+
+    <section class="tab about" id="tab-about" role="tabpanel" hidden>
+      <div class="prose">
+        <h2>What this page shows</h2>
+        <p>
+          Sweep a signal <var>f</var> upwards. A <em>basin</em> appears at each local minimum and grows
+          until it meets an older basin, where it <em>dies</em> (the elder rule). The births, deaths
+          and merges form the <em>merge tree</em>, and the pairs (birth, death) the persistence
+          diagram of <var>H</var><sub>0</sub>. The <em>persistence</em> of a basin is death − birth;
+          its <em>area</em> is the number of samples in its region at the moment it dies.
+        </p>
+        <h3>Filtering</h3>
+        <p>
+          A criterion such as <code>persistence &lt; ε</code>, <code>area &lt; A</code> or a
+          combination of them selects basins. The filter fills each selected basin up to its death
+          level. With the <em>min</em> rule a selected basin is filled with everything inside it;
+          with the <em>max</em> rule it is filled only when every basin inside it is selected too.
+          For monotone criteria, such as thresholds that select the small ones, the two rules agree.
+        </p>
+        <p>Whatever the criterion, the result <var>g</var> satisfies:</p>
+        <ul>
+          <li><var>g</var> ≥ <var>f</var> (for maxima, <var>g</var> ≤ <var>f</var>);</li>
+          <li>‖<var>g</var> − <var>f</var>‖<sub>∞</sub> is at most the largest persistence removed, hence below ε for <code>persistence &lt; ε</code>;</li>
+          <li>every basin that is not removed keeps its persistence pair exactly.</li>
+        </ul>
+        <p>
+          Maxima are treated the same way, through the super-level sets. In <var>d</var> dimensions
+          they are the classes of <var>H</var><sub><var>d</var>−1</sub> (holes of a 2-D image, cavities of a volume).
+          The degrees in between, such as the tunnels of a volume, do not form a tree and are left alone.
+        </p>
+        <h3>Bands</h3>
+        <p>
+          For thresholds <var>a</var> &lt; <var>b</var>, the signal splits as
+          <var>f</var> = <var>L</var> + <var>M</var> + <var>H</var>, where each part carries exactly the
+          persistence pairs of one band: persistence below <var>a</var>, in [<var>a</var>, <var>b</var>),
+          and at least <var>b</var>. Removing large features while keeping small ones cannot be done
+          by a filter that stays close to <var>f</var> in the sup norm; the bands do it with exact
+          diagrams instead.
+        </p>
+        <h3>How this page works</h3>
+        <p>
+          The page runs the <code>topapprox</code> Python package itself, in
+          <a href="https://pyodide.org/">Pyodide</a> (CPython compiled to WebAssembly), with its pure-Python
+          backend; the code snippets beside each view are what you would write at home, where the
+          C++ backend is many times faster. Nothing you open here is uploaded.
+        </p>
+        <p id="about-version"></p>
+        <h3>Further reading</h3>
+        <ul>
+          <li><a href="https://github.com/mvlier/topapprox/blob/main/docs/filtering.md">Filtering guide</a>: criteria, rules, guarantees and proofs.</li>
+          <li><a href="https://github.com/mvlier/topapprox/blob/main/docs/basin_features.md">Basin hierarchies</a>: features, plots and the linked explorer.</li>
+          <li><a href="https://github.com/mvlier/topapprox/tree/main/notebook">Notebooks</a>, including volumes, higher dimensions and meshes.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <p>topapprox · MIT licence · <a href="https://github.com/mvlier/topapprox">source</a></p>
+  </footer>
+  <div class="toast" id="toast" hidden></div>
+</body>
+</html>

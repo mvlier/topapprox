@@ -137,3 +137,6 @@ settings.json
 .benchmarks
 .conda
 benchmarks/
+
+# Demo site built by web/build.py
+_site/
