@@ -169,8 +169,15 @@ def test_profiles_are_threshold_major_and_recompute_structure():
         cut = f.basin_hierarchy(epsilon)
         expected = np.column_stack([cut.node_features()[name] for name in names])[cut.atom_id]
         np.testing.assert_allclose(profiles[..., i*3:(i+1)*3], expected)
-    assert h.at_threshold(3).n_nodes == 3  # equality survives
-    assert h.at_threshold(3.01).n_nodes == 2
+    assert h.with_criterion(3).n_nodes == 3  # equality survives
+    assert h.with_criterion(3.01).n_nodes == 2
+    # Other criteria and rules: the basin of area 3 contains the one of area 1.
+    area = ta.criteria.area
+    assert h.with_criterion(area < 3).n_nodes == 2
+    assert h.with_criterion(area > 2).n_nodes == 1  # the small basin goes with it
+    assert h.with_criterion(area > 2, rule="max").n_nodes == 3  # it protects its parent
+    small_and_deep = h.with_criterion((area < 3) | (ta.criteria.persistence > 100))
+    assert small_and_deep.rule == "min" and repr(small_and_deep.criterion).startswith("(area")
 
 
 @pytest.mark.parametrize("basis", ["linear", "soft_bins"])
@@ -241,7 +248,7 @@ def test_relabeling_and_geometric_isomorphism():
     renamed = ta.MergeTree(tree.birth[inverse], permutation[tree.parent[inverse]],
                            linking, int(permutation[tree.root]))
     hs = [original.basin_hierarchy(),
-          ta.BasinHierarchy(renamed, image, sample_vertices=permutation),
+          ta.BasinHierarchy(renamed, image.ravel()[inverse]),
           ta.ImageFilter(np.rot90(image)).basin_hierarchy()]
     vec = ta.BasinVectorizer().fit(hs[:1])
     vectors = vec.transform(hs)
@@ -254,6 +261,12 @@ def test_validation():
     for epsilon in (-1, np.nan):
         with pytest.raises(ValueError):
             f.basin_hierarchy(epsilon)
+    with pytest.raises(TypeError):
+        f.basin_hierarchy(ta.criteria.area)
+    with pytest.raises(ValueError):
+        f.basin_hierarchy(rule="direct")
+    with pytest.raises(ValueError):
+        ta.BasinHierarchy(f.tree, np.zeros(3))
     with pytest.raises(ValueError):
         h.pool(np.ones((2, 3)))
     with pytest.raises(ValueError):

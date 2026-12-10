@@ -103,11 +103,11 @@ def test_filtering_a_random_graph(method):
     signal = np.random.default_rng(0).random(n_vertices)
     graph = ta.GraphWithFaces(faces, holes, signal)
 
-    filtered = ta.GraphFilter(graph, method=method).low_pers_filter(0.2)
+    filtered = ta.GraphFilter(graph, method=method).filter(0.2)
     assert filtered.shape == signal.shape
     assert np.abs(filtered - signal).max() < 0.2
 
-    both = ta.low_pers_filter(graph, 0.2, order="01", method=method)
+    both = ta.filter(graph, 0.2, order="01", method=method)
     assert both.shape == signal.shape
 
     # Filtering removes every H0 feature below the threshold.
@@ -124,5 +124,5 @@ def test_graph_filter_requires_a_graph():
 def test_from_array_keeps_the_input_shape(method):
     array = np.random.default_rng(2).random((5, 6))
     graph_filter = ta.GraphFilter.from_array(array, method=method)
-    assert graph_filter.low_pers_filter(0.1).shape == array.shape
+    assert graph_filter.filter(0.1).shape == array.shape
     assert graph_filter.basin_map(0.0).shape == array.shape

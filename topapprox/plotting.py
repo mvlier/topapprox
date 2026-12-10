@@ -3,16 +3,31 @@
 ``matplotlib`` and ``networkx`` are imported lazily, so the package itself only
 depends on NumPy.
 
-Basins are coloured by the **birth value** of their representative. Parents are
-born before their children. Use ``plot_basin_features`` to display persistence
-or other attributes directly instead of birth levels.
+Basin maps colour basins by the **birth value** of their representative.
+Parents are born before their children. Use ``plot_basin_features`` to display
+persistence or other attributes directly instead of birth levels.
+
+``plot_basin_hierarchy`` draws the nested basins of a
+:class:`~topapprox.basins.BasinHierarchy` over the signal itself, and
+``plot_merge_tree`` the same hierarchy as a tree, in the same colours
+(``basin_colors``) and with the same node numbers.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-__all__ = ["plot_basin_image", "plot_basin_graph", "plot_basin_features", "draw_graph"]
+from .criteria import as_criterion
+
+__all__ = [
+    "basin_colors",
+    "draw_graph",
+    "plot_basin_features",
+    "plot_basin_graph",
+    "plot_basin_hierarchy",
+    "plot_basin_image",
+    "plot_merge_tree",
+]
 
 
 def _colormap(cmap):
@@ -29,12 +44,18 @@ def _axes(ax, **kwargs):
     return plt.subplots(**kwargs)[1]
 
 
-def plot_basin_image(image_filter, epsilon: float = 0.0, *, ax=None, cmap="turbo", **kwargs):
+def _title(criterion) -> str:
+    return f"Basin map ({as_criterion(criterion)!r} removed)"
+
+
+def plot_basin_image(
+    image_filter, criterion=0.0, *, rule: str = "min", ax=None, cmap="turbo", **kwargs
+):
     """Show the basin map of an :class:`~topapprox.filters.ImageFilter` as an image."""
     ax = _axes(ax)
     kwargs.setdefault("origin", "upper")
-    image = ax.imshow(image_filter.basin_map(epsilon), cmap=cmap, **kwargs)
-    ax.set_title(rf"Basin map ($\varepsilon={epsilon}$)")
+    image = ax.imshow(image_filter.basin_map(criterion, rule=rule), cmap=cmap, **kwargs)
+    ax.set_title(_title(criterion))
     return image
 
 
@@ -63,8 +84,9 @@ def plot_basin_features(hierarchy, values="persistence", *, mode="exclusive", ax
 
 def plot_basin_graph(
     graph_filter,
-    epsilon: float = 0.0,
+    criterion=0.0,
     *,
+    rule: str = "min",
     pos=None,
     ax=None,
     cmap="turbo",
@@ -78,7 +100,7 @@ def plot_basin_graph(
     import matplotlib.pyplot as plt
     import networkx as nx
 
-    labels = np.asarray(graph_filter.basin_map(epsilon)).ravel()
+    labels = np.asarray(graph_filter.basin_map(criterion, rule=rule)).ravel()
     graph = _networkx_graph(graph_filter.graph, len(labels))
     pos = pos if pos is not None else nx.spring_layout(graph, seed=42)
     ax = _axes(ax)
@@ -89,7 +111,7 @@ def plot_basin_graph(
     )
     if with_labels:
         nx.draw_networkx_labels(graph, pos, ax=ax, font_size=8)
-    ax.set_title(rf"Basin map ($\varepsilon={epsilon}$)")
+    ax.set_title(_title(criterion))
     if colorbar:
         plt.colorbar(nodes, ax=ax, label="basin birth")
     return nodes
@@ -208,4 +230,439 @@ def draw_graph(
     ax.set_aspect("equal")
     if colorbar:
         plt.colorbar(nodes, ax=ax)
+    return ax
+
+
+# --------------------------------------------------------------------------
+# Basin hierarchies drawn over their signal, and as merge trees
+
+
+def _palette(palette):
+    cmap = _colormap(palette)
+    colors = getattr(cmap, "colors", None)
+    if colors is not None and len(colors) <= 32:
+        return np.array([_rgba(c) for c in colors])
+    return cmap(np.linspace(0.0, 1.0, 10))
+
+
+def _rgba(color):
+    import matplotlib.colors as mcolors
+
+    return np.array(mcolors.to_rgba(color))
+
+
+def _shown(hierarchy, hide):
+    """The root and every basin that neither ``hide`` nor an ancestor's hiding selects."""
+    h = hierarchy
+    shown = np.ones(h.n_nodes, dtype=bool)
+    if hide is None:
+        return shown
+    selected = as_criterion(hide)(h._tree)[h.node_ids] & ~h.is_root
+    for level in h._levels[1:]:
+        shown[level] = ~selected[level] & shown[h.parent[level]]
+    return shown
+
+
+def basin_colors(hierarchy, hide=None, *, palette="tab10", other="0.6"):
+    """One RGBA colour per node of a :class:`~topapprox.basins.BasinHierarchy`.
+
+    Each child of the root starts a *branch*. The most persistent branches take
+    the colours of ``palette`` in turn and the others ``other``; a nested basin
+    takes the colour of its branch, paler the deeper it sits. The root is
+    black. Branches are ranked among the basins that ``hide`` leaves visible,
+    and hidden basins are coloured ``other``. :func:`plot_basin_hierarchy` and
+    :func:`plot_merge_tree` use these colours, so the two pictures can be read
+    side by side.
+    """
+    h = hierarchy
+    shown = _shown(h, hide)
+    branch = np.zeros(h.n_nodes, dtype=np.int64)
+    for level in h._levels[1:]:
+        parents = h.parent[level]
+        branch[level] = np.where(parents == h.root, np.arange(level.start, level.stop), branch[parents])
+    tops = np.flatnonzero((h.parent == h.root) & ~h.is_root & shown)
+    importance = np.where(np.isfinite(h.persistence), h.persistence, np.inf)
+    tops = tops[np.argsort(-importance[tops], kind="stable")]
+    base = np.tile(_rgba(other), (h.n_nodes, 1))
+    for top, colour in zip(tops, _palette(palette)):
+        base[branch == top] = colour
+    paler = np.minimum(0.18 * np.maximum(h.depth - 1, 0), 0.55)[:, None]
+    result = base * (1.0 - paler) + paler
+    result[:, 3] = 1.0
+    result[~shown] = _rgba(other)
+    result[h.root] = _rgba("black")
+    return result
+
+
+def _basin_widths(hierarchy, linewidths, shown):
+    thin, thick = linewidths
+    h = hierarchy
+    finite = np.isfinite(h.persistence) & ~h.is_root & shown
+    scale = h.persistence[finite].max() if finite.any() else 0.0
+    if not scale > 0:
+        scale = 1.0
+    ratio = np.where(np.isfinite(h.persistence), h.persistence / scale, 1.0)
+    return thin + (thick - thin) * np.sqrt(np.clip(ratio, 0.0, 1.0))
+
+
+def _signal_levels(hierarchy, values):
+    return -values if hierarchy.dual else values
+
+
+def _inside(hierarchy, node, atoms):
+    start, stop = hierarchy._intervals
+    return (start[node] <= start[atoms]) & (start[atoms] < stop[node])
+
+
+def _subtree_boxes(hierarchy):
+    """Row and column bounds of every nested basin of a 2-D hierarchy."""
+    h = hierarchy
+    rows, cols = np.indices(h.shape)
+    atoms = h.atom_id.ravel()
+    bounds = []
+    for coordinate in (rows.ravel(), cols.ravel()):
+        low = np.full(h.n_nodes, np.iinfo(np.int64).max)
+        high = np.full(h.n_nodes, -1)
+        np.minimum.at(low, atoms, coordinate)
+        np.maximum.at(high, atoms, coordinate)
+        for level in reversed(h._levels[1:]):
+            np.minimum.at(low, h.parent[level], low[level])
+            np.maximum.at(high, h.parent[level], high[level])
+        bounds += [low, high]
+    return np.column_stack(bounds)
+
+
+def _mark_basins(ax, colours, widths, nodes, births, saddles, *, labels, label_offset):
+    """Dots where basins are born, crosses where they merge, node numbers.
+
+    ``births`` and ``saddles`` hold one position per node, NaN where there is
+    nothing to draw; ``saddles`` is None to omit the crosses.
+    """
+    import matplotlib.patheffects as effects
+
+    halo = [effects.withStroke(linewidth=2.5, foreground="white")]
+    if saddles is not None:
+        for v in nodes:
+            if np.isfinite(saddles[v]).all():
+                ax.plot(*saddles[v], marker="x", markersize=5, markeredgewidth=1.6,
+                        color=colours[v], linestyle="none", zorder=6, gid=f"basin-{v}-saddle")
+    for v in nodes:
+        if not np.isfinite(births[v]).all():
+            continue
+        ax.plot(*births[v], marker="o", markersize=4 + widths[v], color=colours[v],
+                markeredgecolor="white", markeredgewidth=0.8, linestyle="none", zorder=7,
+                gid=f"basin-{v}-birth")
+        if labels:
+            ax.annotate(str(v), tuple(births[v]), xytext=label_offset, textcoords="offset points",
+                        fontsize=8, fontweight="bold", color=colours[v], zorder=8,
+                        path_effects=halo, gid=f"basin-{v}-label")
+
+
+def _draw_hierarchy_2d(ax, h, colours, widths, drawn, *, cmap, fill, smooth):
+    ax.imshow(h.signal, cmap=cmap, interpolation="nearest")
+    filtration = -h.signal if h.dual else h.signal
+    start, _ = h._intervals
+    boxes = _subtree_boxes(h)
+    n_rows, n_cols = h.shape
+    for v in drawn:
+        row0, row1, col0, col1 = boxes[v]
+        row0, col0 = max(row0 - 1, 0), max(col0 - 1, 0)
+        row1, col1 = min(row1 + 2, n_rows), min(col1 + 2, n_cols)
+        inside = _inside(h, v, h.atom_id[row0:row1, col0:col1])
+        if smooth:
+            # The basin is the component below its death level: trace that level set,
+            # pushing every other sample of the window above it.
+            level = h.death[v]
+            gap = 1e-9 * max(1.0, abs(level))
+            values = filtration[row0:row1, col0:col1]
+            field = np.where(inside, np.minimum(values, level - gap), np.maximum(values, level + gap))
+            data = np.pad(field, 1, constant_values=level + max(1.0, abs(level)))
+            threshold = level
+        else:
+            data = np.pad(np.where(inside, -1.0, 1.0), 1, constant_values=1.0)
+            threshold = 0.0
+        x = np.arange(col0 - 1, col1 + 1)
+        y = np.arange(row0 - 1, row1 + 1)
+        if fill > 0:
+            ax.contourf(x, y, data, levels=[data.min() - 1.0, threshold], colors=[colours[v]],
+                        alpha=fill).set_gid(f"basin-{v}-fill")
+        ax.contour(x, y, data, levels=[threshold], colors=[colours[v]], linewidths=widths[v],
+                   linestyles="solid").set_gid(f"basin-{v}-outline")
+    ax.set_xlim(-0.5, n_cols - 0.5)
+    ax.set_ylim(n_rows - 0.5, -0.5)
+
+
+def _draw_hierarchy_1d(ax, h, colours, widths, drawn, *, fill):
+    signal = h.signal.ravel()
+    atoms = h.atom_id.ravel()
+    x = np.arange(signal.size)
+    ax.plot(x, signal, color="0.2", linewidth=0.9, zorder=3)
+    death = _signal_levels(h, h.death)
+    for v in drawn:
+        members = np.flatnonzero(_inside(h, v, atoms))
+        first, last = members[0], members[-1]
+        part = slice(first, last + 1)
+        level = death[v]
+        if fill > 0:
+            under = signal[part] >= level if h.dual else signal[part] <= level
+            ax.fill_between(x[part], signal[part], level, where=under, interpolate=True,
+                            color=colours[v], alpha=fill, linewidth=0, gid=f"basin-{v}-fill")
+        ax.plot([first - 0.5, last + 0.5], [level, level], color=colours[v],
+                linewidth=widths[v], zorder=2, gid=f"basin-{v}-outline")
+
+
+def _graph_positions(graph, pos, n_vertices):
+    """Vertex positions as an ``(n_vertices, 2)`` array."""
+    if pos is None:
+        import networkx as nx
+
+        pos = nx.spring_layout(_networkx_graph(graph, n_vertices), seed=42)
+    if isinstance(pos, dict):
+        xy = np.array([pos[v] for v in range(n_vertices)], dtype=float)
+    else:
+        xy = np.array(pos, dtype=float)
+    if xy.shape != (n_vertices, 2):
+        raise ValueError(f"pos must give 2-D positions for all {n_vertices} vertices.")
+    return xy
+
+
+def _draw_hierarchy_graph(ax, h, graph, xy, colours, widths, drawn, *, cmap, fill):
+    import matplotlib.pyplot as plt
+    from matplotlib.collections import LineCollection, PolyCollection
+
+    n = h.n_samples
+    signal = h.signal.ravel()
+    norm = plt.Normalize(signal.min(), signal.max())
+    colormap = _colormap(cmap)
+    faces = [np.asarray(face, dtype=np.int64) for face in graph.faces]
+    edges = np.sort(np.asarray(graph.edges, dtype=np.int64).reshape(-1, 2), axis=1)
+
+    # The data: faces shaded by their highest vertex, edges, vertices by value.
+    if faces:
+        tops = np.array([signal[face].max() for face in faces])
+        ax.add_collection(PolyCollection([xy[face] for face in faces], facecolors=colormap(norm(tops)),
+                                         edgecolors="none", alpha=0.45, zorder=0))
+    ax.add_collection(LineCollection(xy[edges], colors="0.72", linewidths=0.6, zorder=1))
+    ax.scatter(xy[:, 0], xy[:, 1], c=signal, cmap=colormap, norm=norm, s=16,
+               edgecolors="0.35", linewidths=0.4, zorder=2)
+
+    # Which skeleton edges bound which faces.
+    keys = edges[:, 0] * n + edges[:, 1]
+    order = np.argsort(keys)
+    entry_face, entry_edge = [], []
+    for k, face in enumerate(faces):
+        sides = np.sort(np.column_stack((face, np.roll(face, -1))), axis=1)
+        wanted = sides[:, 0] * n + sides[:, 1]
+        found = np.searchsorted(keys, wanted, sorter=order)
+        found = order[np.minimum(found, keys.size - 1)]
+        known = keys[found] == wanted
+        entry_face.append(np.full(known.sum(), k))
+        entry_edge.append(found[known])
+    entry_face = np.concatenate(entry_face) if faces else np.empty(0, dtype=np.int64)
+    entry_edge = np.concatenate(entry_edge) if faces else np.empty(0, dtype=np.int64)
+    corners = np.concatenate(faces) if faces else np.empty(0, dtype=np.int64)
+    offsets = np.cumsum([0] + [face.size for face in faces[:-1]]) if faces else np.empty(0, dtype=np.int64)
+
+    atoms = h.atom_id.ravel()
+    for v in drawn:
+        inside = _inside(h, v, atoms)
+        if not inside.any():
+            continue
+        face_in = (np.logical_and.reduceat(inside[corners], offsets) if faces
+                   else np.zeros(0, dtype=bool))
+        if fill > 0 and face_in.any():
+            ax.add_collection(PolyCollection([xy[faces[k]] for k in np.flatnonzero(face_in)],
+                                             facecolors=[colours[v]], edgecolors="none",
+                                             alpha=fill, zorder=3, gid=f"basin-{v}-fill"))
+        induced = inside[edges[:, 0]] & inside[edges[:, 1]]
+        # An edge between two faces of the region is interior; the others outline it.
+        covered = np.bincount(entry_edge, weights=face_in[entry_face], minlength=edges.shape[0])
+        outline = induced & (covered < 2)
+        if outline.any():
+            ax.add_collection(LineCollection(xy[edges[outline]], colors=[colours[v]],
+                                             linewidths=widths[v], capstyle="round", zorder=4,
+                                             gid=f"basin-{v}-outline"))
+        touched = np.zeros(n, dtype=bool)
+        touched[edges[induced].ravel()] = True
+        alone = inside & ~touched
+        if alone.any():
+            ax.scatter(xy[alone, 0], xy[alone, 1], s=(7 + 2 * widths[v]) ** 2,
+                       facecolors="none", edgecolors=[colours[v]], linewidths=widths[v], zorder=4,
+                       gid=f"basin-{v}-alone")
+    ax.autoscale_view()
+    ax.set_aspect("equal")
+    ax.set_axis_off()
+
+
+def plot_basin_hierarchy(
+    hierarchy,
+    *,
+    ax=None,
+    hide=None,
+    graph=None,
+    pos=None,
+    cmap="gray",
+    palette="tab10",
+    fill=None,
+    smooth: bool = True,
+    labels: bool = True,
+    saddles: bool = True,
+    linewidths=(0.6, 3.2),
+):
+    """Draw a :class:`~topapprox.basins.BasinHierarchy` over its own signal.
+
+    Every basin other than the root occupies the region below the level at which
+    it merges into its parent (above it for dual hierarchies); regions nest as
+    the hierarchy does.
+
+    * Two-dimensional signals: each region is outlined and filled with a
+      translucent colour over the signal, shown with ``cmap``, so nested basins
+      appear as nested, darker regions. With ``smooth`` the outline is the
+      level set of the signal at the merge level, otherwise the pixel edges.
+    * One-dimensional signals: each region is filled, like a lake, up to its
+      merge level, drawn as a line across it.
+    * Graphs (``hierarchy.graph``, or ``graph``): the graph is drawn at the
+      vertex positions ``pos`` (a dict or an ``(n, 2)`` array; a spring layout
+      if omitted), faces shaded and vertices coloured by the signal with
+      ``cmap``. Each region fills the faces all of whose vertices it contains
+      and is outlined by its edges that do not lie between two such faces.
+
+    ``hide`` selects basins not to draw, with a criterion as for filtering (a
+    number ``epsilon`` stands for ``persistence < epsilon``), for instance
+    ``(persistence < 0.2) | (area < 50)``; a hidden basin hides the basins
+    inside it as well. Hiding changes nothing else: the drawn regions, colours
+    and node numbers are those of ``hierarchy``.
+
+    Dots mark where basins are born, crosses (``saddles``) where they merge,
+    and numbers (``labels``) the node indices of the hierarchy, as in
+    :func:`plot_merge_tree`. The artists of node ``v`` carry the gid
+    ``f"basin-{v}-<part>"``, with part ``outline``, ``fill``, ``alone`` (rings
+    round region vertices without edges, on graphs), ``birth``, ``saddle`` or
+    ``label``, so they can be found or styled afterwards. Colours come from :func:`basin_colors`; line
+    widths grow with persistence between ``linewidths``. ``fill`` is the
+    opacity of the regions (default 0.15, or 0.35 in 1-D; 0 to omit).
+    Returns the axes.
+    """
+    h = hierarchy
+    graph = h.graph if graph is None else graph
+    extent = [n for n in h.shape if n > 1]
+    if graph is None and (len(h.shape) > 2 or len(extent) > 2):
+        raise ValueError("plot_basin_hierarchy draws one- and two-dimensional signals and graphs.")
+    shown = _shown(h, hide)
+    colours = basin_colors(h, hide, palette=palette)
+    widths = _basin_widths(h, linewidths, shown)
+    drawn = [v for v in np.argsort(h.depth, kind="stable")
+             if shown[v] and not h.is_root[v] and np.isfinite(h.death[v])]
+    nodes = np.flatnonzero(shown)
+    ax = _axes(ax)
+    if graph is not None:
+        if graph.n_vertices != h.n_samples:
+            raise ValueError("The graph does not carry the hierarchy's signal.")
+        xy = _graph_positions(graph, pos, h.n_samples)
+        _draw_hierarchy_graph(ax, h, graph, xy, colours, widths, drawn, cmap=cmap,
+                              fill=0.15 if fill is None else fill)
+
+        def place(samples):
+            ok = (samples >= 0) & (samples < h.n_samples)
+            return np.where(ok[:, None], xy[np.where(ok, samples, 0)], np.nan)
+
+        births, crossings = place(h.node_ids), place(h.saddle)
+        offset = (4, 4)
+    elif len(extent) == 2:
+        _draw_hierarchy_2d(ax, h, colours, widths, drawn, cmap=cmap,
+                           fill=0.15 if fill is None else fill, smooth=smooth)
+
+        def place(samples):
+            ok = (samples >= 0) & (samples < h.n_samples)
+            rows, cols = np.unravel_index(np.where(ok, samples, 0), h.shape)
+            return np.where(ok[:, None], np.column_stack((cols, rows)).astype(float), np.nan)
+
+        births, crossings = place(h.node_ids), place(h.saddle)
+        offset = (3, 3)
+    else:
+        _draw_hierarchy_1d(ax, h, colours, widths, drawn, fill=0.35 if fill is None else fill)
+        signal = h.signal.ravel()
+
+        def place(samples):
+            ok = (samples >= 0) & (samples < h.n_samples)
+            index = np.where(ok, samples, 0)
+            return np.where(ok[:, None], np.column_stack((index, signal[index])).astype(float), np.nan)
+
+        births, crossings = place(h.node_ids), place(h.saddle)
+        offset = (0, 5) if h.dual else (0, -11)
+    _mark_basins(ax, colours, widths, nodes, births, crossings if saddles else None,
+                 labels=labels, label_offset=offset)
+    return ax
+
+
+def _merge_tree_layout(hierarchy, shown=None):
+    """Columns for :func:`plot_merge_tree`: a parent, then its children's subtrees
+    to its right, the earliest merge nearest, so that no connector crosses a bar.
+    Hidden nodes get NaN."""
+    h = hierarchy
+    shown = np.ones(h.n_nodes, dtype=bool) if shown is None else shown
+    offsets, children = h._children
+    column = np.full(h.n_nodes, np.nan)
+    stack, next_column = [h.root], 0
+    while stack:
+        v = stack.pop()
+        column[v] = next_column
+        next_column += 1
+        kids = children[offsets[v]:offsets[v + 1]]
+        kids = kids[shown[kids]]
+        stack.extend(kids[np.argsort(-h.death[kids], kind="stable")].tolist())
+    return column
+
+
+def plot_merge_tree(hierarchy, *, ax=None, hide=None, palette="tab10", labels=True,
+                    linewidths=(0.6, 3.2)):
+    """Draw a :class:`~topapprox.basins.BasinHierarchy` as its merge tree.
+
+    Each basin is a vertical bar from the signal value where it is born to the
+    value where it merges, joined there to the bar of its parent; for dual
+    hierarchies maxima sit at the top of their bars. Children stand to the right
+    of their parent, the earliest merge nearest, so no connector crosses a bar.
+    Bars of essential nodes, and of the virtual root of a dual hierarchy, run to
+    the edge of the plot. ``hide``, colours, widths and node numbers are those
+    of :func:`plot_basin_hierarchy`. Works for any hierarchy, graphs included.
+    Returns the axes.
+    """
+    from matplotlib.collections import LineCollection
+
+    h = hierarchy
+    shown = _shown(h, hide)
+    nodes = np.flatnonzero(shown)
+    colours = basin_colors(h, hide, palette=palette)
+    widths = _basin_widths(h, linewidths, shown)
+    column = _merge_tree_layout(h, shown)
+    birth = _signal_levels(h, h.birth)
+    death = _signal_levels(h, h.death)
+    values = np.r_[birth[nodes], death[nodes]]
+    values = values[np.isfinite(values)]
+    low, high = (values.min(), values.max()) if values.size else (0.0, 1.0)
+    margin = 0.06 * (high - low) or 1.0
+    birth = np.clip(birth, low - margin, high + margin)
+    death = np.clip(death, low - margin, high + margin)
+
+    ax = _axes(ax)
+    bars = [[(column[v], birth[v]), (column[v], death[v])] for v in nodes]
+    ax.add_collection(LineCollection(bars, colors=colours[nodes], linewidths=widths[nodes],
+                                     capstyle="butt"))
+    joined = nodes[~h.is_root[nodes]]
+    joins = [[(column[h.parent[v]], death[v]), (column[v], death[v])] for v in joined]
+    ax.add_collection(LineCollection(joins, colors=colours[joined], linewidths=0.8))
+    born = nodes[np.isfinite(h.birth[nodes])]
+    ax.scatter(column[born], birth[born], s=(3 + widths[born]) ** 2, c=colours[born],
+               edgecolors="white", linewidths=0.6, zorder=3)
+    if labels:
+        offset = (0, 4) if h.dual else (0, -10)
+        for v in nodes:
+            ax.annotate(str(v), (column[v], birth[v]), xytext=offset, textcoords="offset points",
+                        ha="center", fontsize=7, fontweight="bold", color=colours[v])
+    ax.set_xlim(-0.8, nodes.size - 0.2)
+    ax.set_ylim(low - 1.6 * margin, high + 1.6 * margin)
+    ax.set_xticks([])
+    ax.set_ylabel("signal value")
+    for side in ("top", "right", "bottom"):
+        ax.spines[side].set_visible(False)
     return ax

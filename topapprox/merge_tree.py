@@ -17,10 +17,11 @@ Two structural facts drive the implementation:
 from __future__ import annotations
 
 from functools import cached_property
-from typing import Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+from .criteria import RULES, as_criterion
 
 __all__ = ["MergeTree", "DIAGRAM_COLUMNS"]
 
@@ -60,9 +61,22 @@ class MergeTree:
         Vertex whose arrival merged each basin into its parent, ``-1`` at the root.
     root
         Index of the root, i.e. of the global minimum.
+    n_samples
+        Number of original samples.  They are the vertices ``0, ...,
+        n_samples - 1``; any further vertices are auxiliary (the point at
+        infinity, or face apexes of a dual filtration) and carry no area.
+        Defaults to every vertex.
     """
 
-    def __init__(self, birth: ArrayLike, parent: ArrayLike, linking_vertex: ArrayLike, root: int):
+    def __init__(
+        self,
+        birth: ArrayLike,
+        parent: ArrayLike,
+        linking_vertex: ArrayLike,
+        root: int,
+        *,
+        n_samples: int | None = None,
+    ):
         self.birth = np.ascontiguousarray(birth, dtype=np.float64)
         self.parent = np.ascontiguousarray(parent, dtype=np.int64)
         self.linking_vertex = np.ascontiguousarray(linking_vertex, dtype=np.int64)
@@ -71,9 +85,13 @@ class MergeTree:
             raise ValueError("birth, parent and linking_vertex must have the same length.")
         if self.birth.ndim != 1:
             raise ValueError("birth must be one-dimensional.")
+        self.n_samples = self.n_vertices if n_samples is None else int(n_samples)
+        if not 0 < self.n_samples <= self.n_vertices:
+            raise ValueError("n_samples must be between 1 and the number of vertices.")
 
     def __repr__(self) -> str:
-        return f"MergeTree(n_vertices={self.n_vertices}, root={self.root})"
+        extra = "" if self.n_samples == self.n_vertices else f", n_samples={self.n_samples}"
+        return f"MergeTree(n_vertices={self.n_vertices}, root={self.root}{extra})"
 
     @property
     def n_vertices(self) -> int:
@@ -120,29 +138,64 @@ class MergeTree:
 
     @cached_property
     def subtree_size(self) -> NDArray[np.int64]:
-        """Number of vertices in each basin, the vertex itself included."""
-        size = np.ones(self.n_vertices, dtype=np.int64)
+        """Number of tree vertices in each basin, the vertex itself and auxiliaries included."""
+        return np.rint(self.subtree_sum(np.ones(self.n_vertices))).astype(np.int64)
+
+    @cached_property
+    def area(self) -> NDArray[np.int64]:
+        """Number of original samples in each basin just before it merges."""
+        mass = np.zeros(self.n_vertices)
+        mass[: self.n_samples] = 1.0
+        return np.rint(self.subtree_sum(mass)).astype(np.int64)
+
+    @cached_property
+    def volume(self) -> NDArray[np.float64]:
+        """Sum of ``death - birth`` over the samples of each basin; ``inf`` at the root.
+
+        This is how much filling the basin up to its death level adds to the
+        signal, in filtration units times samples.
+        """
+        values = self.birth[: self.n_samples]
+        # Measure values from their minimum, so that the subtraction below does
+        # not cancel a large common offset.
+        offset = float(values.min()) if np.isfinite(values).all() else 0.0
+        below = self.subtree_sum(np.where(np.isfinite(values), values - offset, 0.0))
+        with np.errstate(invalid="ignore", over="ignore"):
+            volume = self.area * (self.death - offset) - below
+        volume = np.where(self.area > 0, volume, 0.0)
+        return np.maximum(volume, 0.0)
+
+    def subtree_sum(self, values: ArrayLike) -> NDArray[np.float64]:
+        """Sum of per-vertex ``values`` over each basin, the vertex itself included.
+
+        ``values`` has one entry per tree vertex, or one per original sample, in
+        which case auxiliary vertices count as zero.  Values must be finite.
+        """
+        total = np.array(values, dtype=np.float64, copy=True).ravel()
+        if total.size == self.n_samples < self.n_vertices:
+            total = np.concatenate((total, np.zeros(self.n_vertices - self.n_samples)))
+        if total.shape != (self.n_vertices,):
+            raise ValueError("Expected one value per tree vertex or per original sample.")
         depth = self.depth
         reach = 1
         for ancestor in self._doubling_ancestors():
-            # A vertex contributes its own (partial) count to the ancestor
-            # `reach` levels up, provided that ancestor is not the saturated root.
+            # Each vertex holds the sum over its descendants less than `reach`
+            # levels down, and hands it to the ancestor exactly `reach` levels
+            # up -- when there is one, rather than the saturated root.
             deep_enough = depth >= reach
             if not deep_enough.any():
                 break
-            size = size + np.bincount(
-                ancestor[deep_enough],
-                weights=size[deep_enough],
-                minlength=self.n_vertices,
-            ).astype(np.int64)
+            total = total + np.bincount(
+                ancestor[deep_enough], weights=total[deep_enough], minlength=self.n_vertices
+            )
             reach *= 2
-        return size
+        return total
 
     @cached_property
     def positive_height(self) -> NDArray[np.int64]:
         """Height of each vertex in the forest spanned by positive-persistence basins."""
         height = np.zeros(self.n_vertices, dtype=np.int64)
-        basins = np.flatnonzero(self._is_basin)
+        basins = np.flatnonzero(self.is_basin)
         if basins.size == 0:
             return height
 
@@ -156,9 +209,19 @@ class MergeTree:
         return height
 
     @cached_property
-    def _is_basin(self) -> NDArray[np.bool_]:
-        """Vertices that start a basin of strictly positive, finite persistence."""
+    def is_basin(self) -> NDArray[np.bool_]:
+        """Vertices that start a basin of positive persistence, the root excluded.
+
+        Essential basins (infinite persistence, e.g. around the holes of a
+        graph) are included.  Every other vertex is a leaf of the tree, or a
+        minimum on a plateau whose whole subtree sits at one value.
+        """
         return (self.persistence > 0) & (self.linking_vertex >= 0)
+
+    @cached_property
+    def removable(self) -> NDArray[np.bool_]:
+        """Basins of finite persistence: the only ones a filter may remove."""
+        return self.is_basin & np.isfinite(self.persistence)
 
     @cached_property
     def _children(self) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
@@ -229,80 +292,95 @@ class MergeTree:
     # Filtering
     # ------------------------------------------------------------------
 
-    def low_pers_filter(
-        self, epsilon: float, *, size_range: Sequence[float] | None = None
-    ) -> NDArray[np.float64]:
-        """Fill every basin whose persistence is below ``epsilon``.
+    def _selection(self, criterion, rule: str) -> NDArray[np.bool_]:
+        """Basins that the filter fills, each together with everything inside it."""
+        if rule not in RULES:
+            raise ValueError(f"rule must be one of {RULES}, got {rule!r}.")
+        selected = as_criterion(criterion)(self) & self.removable
+        if rule == "max":
+            # Spare every basin that contains a basin the criterion keeps.
+            kept = (self.removable & ~selected).astype(np.float64)
+            selected &= self.subtree_sum(kept) - kept < 0.5
+        return selected
 
-        Each vertex of a filled basin takes the value at which that basin merges
-        into its parent, so the result stays within ``epsilon`` of ``birth`` in
-        the supremum norm.
+    def removed_basins(self, criterion, *, rule: str = "min") -> NDArray[np.bool_]:
+        """Basins that ``filter(criterion, rule=rule)`` makes disappear.
+
+        Removing a basin fills it up to its death level, and with it every
+        basin nested inside, so the criterion's verdict is turned into a set of
+        removed basins by one of two rules (Salembier, Oliveras and Garrido,
+        1998):
+
+        ``"min"``
+            A basin is removed when the criterion selects it or any basin
+            containing it: on a path from the root, the topmost selected basin
+            is filled.  The result keeps exactly the basins whose ancestors
+            all pass the criterion.
+        ``"max"``
+            A selected basin is removed only when the criterion selects every
+            basin inside it as well, so no basin the criterion would keep is
+            ever filled.
+
+        The rules agree for *increasing* criteria, those that select every
+        basin inside a selected one: ``a < t`` or ``a <= t`` for ``a`` among
+        ``persistence``, ``area``, ``volume``, ``death`` and ``height``;
+        ``birth > t``, ``depth > t``, ``persistence.rank() > k``; and ``&``
+        and ``|`` combinations of these.
+        """
+        selected = self._selection(criterion, rule)
+        return (self._path_max(np.where(selected, 1.0, 0.0)) > 0) & self.is_basin
+
+    def filter(self, criterion, *, rule: str = "min") -> NDArray[np.float64]:
+        """Vertex values with the removed basins filled up to their death level.
+
+        See :meth:`removed_basins` for which basins go.  Filling only raises
+        values, by at most the persistence of the filled basin, so
+
+        * ``birth <= filter(c) <= birth + max(persistence of removed basins)``;
+        * the merge tree of the result is this tree with the removed basins'
+          subtrees collapsed, every other persistence pair being unchanged.
 
         Parameters
         ----------
-        epsilon
-            Persistence threshold; basins with ``0 < persistence < epsilon`` go.
-        size_range
-            Optional ``(min_size, max_size)``.  Basins outside the range are kept
-            even when their persistence is small; basins that are too large are
-            descended into, so their small sub-basins can still be filled.
+        criterion
+            A :class:`~topapprox.criteria.Criterion`, a callable from a
+            merge tree to one boolean per vertex, or a number ``epsilon``,
+            short for ``persistence < epsilon`` (the low-persistence filter).
+        rule
+            ``"min"`` or ``"max"``; see :meth:`removed_basins`.
         """
-        epsilon = float(epsilon)
-        if size_range is not None:
-            return self._filter_by_size(epsilon, size_range)
-
-        doomed = (self.persistence > 0) & (self.persistence < epsilon)
+        selected = self._selection(criterion, rule)
         # Since `death` grows towards the root, the maximum over the root path
-        # is the death value of the *topmost* doomed ancestor -- exactly the
+        # is the death value of the *topmost* selected ancestor -- exactly the
         # basin a top-down traversal would have stopped at.
-        fill = self._path_max(np.where(doomed, self.death, -np.inf))
+        fill = self._path_max(np.where(selected, self.death, -np.inf))
         return np.where(np.isfinite(fill), fill, self.birth)
-
-    def _filter_by_size(self, epsilon: float, size_range: Sequence[float]) -> NDArray[np.float64]:
-        low, high = float(size_range[0]), float(size_range[1])
-        persistence, death, size = self.persistence, self.death, self.subtree_size
-        filtered = self.birth.copy()
-
-        stack = [self.root]
-        while stack:
-            for child in self.children(stack.pop()):
-                if persistence[child] <= 0:
-                    continue  # a basin that never existed, and neither did its subtree
-                if persistence[child] >= epsilon or size[child] > high:
-                    stack.append(int(child))  # survives, or is too big to fill wholesale
-                elif size[child] >= low:
-                    filtered[self.descendants(child)] = death[child]
-        return filtered
 
     # ------------------------------------------------------------------
     # Basins
     # ------------------------------------------------------------------
 
-    def basin_representatives(self, epsilon: float = 0.0) -> NDArray[np.int64]:
-        """Index of the basin each vertex belongs to at threshold ``epsilon``.
+    def basin_representatives(self, criterion=0.0, *, rule: str = "min") -> NDArray[np.int64]:
+        """Index of the basin each vertex belongs to once ``criterion`` is applied.
 
-        A vertex belongs to the deepest basin that both survives the threshold
-        and is reachable from the root through surviving basins only.  Depth
-        strictly increases away from the root, so that vertex is the one
-        maximising ``depth`` among the unblocked ancestors.
+        A vertex belongs to the deepest surviving basin on its path to the
+        root that is reachable through surviving basins only.  Depth strictly
+        increases away from the root, so that is the unblocked ancestor of
+        greatest depth.
         """
-        blocked = self._blocked(epsilon)
+        surviving = self.is_basin & ~self._selection(criterion, rule)
+        surviving[self.root] = True
+        blocked = self._path_max(np.where(surviving, 0.0, 1.0)) > 0
         return self._path_argmax(np.where(blocked, -1.0, self.depth.astype(float)))
 
-    def basin_map(self, epsilon: float = 0.0) -> NDArray[np.float64]:
-        """Birth value of the basin each vertex belongs to at threshold ``epsilon``.
+    def basin_map(self, criterion=0.0, *, rule: str = "min") -> NDArray[np.float64]:
+        """Birth value of the basin each vertex belongs to once ``criterion`` is applied.
 
         Parents are born before their children, so feeding the result to a
         sequential colour map shows the ancestor order: colour differences
         encode birth-level differences, not persistence.
         """
-        return self.birth[self.basin_representatives(epsilon)]
-
-    def _blocked(self, epsilon: float) -> NDArray[np.bool_]:
-        """Vertices cut off from the root by a basin that does not survive."""
-        surviving = (self.persistence > 0) & (self.persistence >= float(epsilon))
-        surviving[self.root] = True
-        return self._path_max(np.where(surviving, 0.0, 1.0)) > 0
+        return self.birth[self.basin_representatives(criterion, rule=rule)]
 
     # ------------------------------------------------------------------
     # Persistence diagram
@@ -313,7 +391,7 @@ class MergeTree:
 
         ``reduced=False`` appends the essential pair of the global minimum.
         """
-        basins = np.flatnonzero(self._is_basin)
+        basins = np.flatnonzero(self.is_basin)
         rows = np.column_stack(
             (
                 self.birth[basins],

@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 import topapprox as ta
+from topapprox.criteria import area, persistence
 
 SHAPES = [(1, 7), (4, 5), (6, 7), (5, 5, 5)]
 
@@ -58,8 +59,39 @@ def is_basin(tree, vertex):
     return tree.persistence[vertex] > 0 and tree.linking_vertex[vertex] >= 0
 
 
-def walk_filter(tree, epsilon, size_range=(0, np.inf)):
+def removable(tree, vertex):
+    return is_basin(tree, vertex) and np.isfinite(tree.persistence[vertex])
+
+
+def effective_selection(tree, selected, rule):
+    """The basins a top-down walk fills, under Salembier's min or max rule."""
+    chosen = np.array([bool(selected[v]) and removable(tree, v) for v in range(tree.n_vertices)])
+    if rule == "max":
+        children = children_of(tree)
+        for vertex in np.flatnonzero(chosen):
+            inside = descendants_of(children, vertex)
+            if any(removable(tree, w) and not selected[w] for w in inside):
+                chosen[vertex] = False
+    return chosen
+
+
+def walk_filter(tree, selected, rule="min"):
     """Top-down basin filling, the definition the vectorised filter implements."""
+    chosen = effective_selection(tree, selected, rule)
+    children = children_of(tree)
+    filtered = tree.birth.copy()
+    stack = [tree.root]
+    while stack:
+        for child in children[stack.pop()]:
+            if chosen[child]:
+                filtered[descendants_of(children, child)] = tree.death[child]
+            else:
+                stack.append(child)
+    return filtered
+
+
+def walk_size_range(tree, epsilon, size_range):
+    """The former ``size_range`` filter: too-large basins are descended into."""
     low, high = size_range
     children = children_of(tree)
     filtered = tree.birth.copy()
@@ -79,14 +111,15 @@ def walk_filter(tree, epsilon, size_range=(0, np.inf)):
     return filtered
 
 
-def walk_basins(tree, epsilon):
+def walk_basins(tree, selected, rule="min"):
+    chosen = effective_selection(tree, selected, rule)
     children = children_of(tree)
     labels = np.full(tree.n_vertices, tree.birth[tree.root])
     representatives = np.full(tree.n_vertices, tree.root, dtype=np.int64)
     stack = [tree.root]
     while stack:
         for child in children[stack.pop()]:
-            if not is_basin(tree, child) or tree.persistence[child] < epsilon:
+            if not is_basin(tree, child) or chosen[child]:
                 continue
             basin = descendants_of(children, child)
             labels[basin] = tree.birth[child]
@@ -127,25 +160,51 @@ def test_descendants(tree):
 
 
 @pytest.mark.parametrize("tree", sample_trees(2), ids=lambda t: f"n{t.n_vertices}")
-@pytest.mark.parametrize("epsilon", [0.0, 0.5, 1.0, 2.0, 10.0])
-def test_low_pers_filter(tree, epsilon):
-    assert np.allclose(tree.low_pers_filter(epsilon), walk_filter(tree, epsilon))
+@pytest.mark.parametrize("epsilon", [0.0, 0.5, 1.0, 2.0, 10.0, np.inf])
+def test_persistence_threshold(tree, epsilon):
+    selected = tree.persistence < epsilon
+    expected = walk_filter(tree, selected)
+    assert np.allclose(tree.filter(epsilon), expected)
+    assert np.allclose(tree.filter(persistence < epsilon), expected)
+    # Persistence never grows towards the leaves, so both rules agree.
+    assert np.allclose(tree.filter(epsilon, rule="max"), expected)
 
 
 @pytest.mark.parametrize("tree", sample_trees(3), ids=lambda t: f"n{t.n_vertices}")
 @pytest.mark.parametrize("size_range", [(0, np.inf), (2, 6), (3, 3), (5, np.inf)])
-def test_size_range_filter(tree, size_range):
+def test_size_range_as_a_criterion(tree, size_range):
+    # The former `size_range` counted tree vertices.  On grids every vertex is a
+    # sample except the dual point at infinity, which is the root.
+    others = np.arange(tree.n_vertices) != tree.root
+    assert np.array_equal(tree.area[others], tree.subtree_size[others])
+    low, high = size_range
     for epsilon in (1.0, 3.0):
-        assert np.allclose(
-            tree.low_pers_filter(epsilon, size_range=size_range),
-            walk_filter(tree, epsilon, size_range),
-        )
+        criterion = (persistence < epsilon) & area.between(low, high)
+        assert np.allclose(tree.filter(criterion), walk_size_range(tree, epsilon, size_range))
+
+
+@pytest.mark.parametrize("tree", sample_trees(5), ids=lambda t: f"n{t.n_vertices}")
+@pytest.mark.parametrize("rule", ["min", "max"])
+def test_arbitrary_selections(tree, rule):
+    rng = np.random.default_rng(tree.n_vertices)
+    for _ in range(5):
+        selected = rng.random(tree.n_vertices) < 0.5
+        criterion = lambda t, selected=selected: selected
+        assert np.allclose(tree.filter(criterion, rule=rule), walk_filter(tree, selected, rule))
+        labels, representatives = walk_basins(tree, selected, rule)
+        assert np.allclose(tree.basin_map(criterion, rule=rule), labels)
+        assert np.array_equal(tree.basin_representatives(criterion, rule=rule), representatives)
+        removed = tree.removed_basins(criterion, rule=rule)
+        surviving = np.unique(representatives)
+        assert not removed[surviving].any()
+        assert np.array_equal(removed | np.isin(np.arange(tree.n_vertices), surviving),
+                              tree.is_basin | (np.arange(tree.n_vertices) == tree.root))
 
 
 @pytest.mark.parametrize("tree", sample_trees(4), ids=lambda t: f"n{t.n_vertices}")
 @pytest.mark.parametrize("epsilon", [0.0, 1.0, 2.0, 5.0])
 def test_basins(tree, epsilon):
-    labels, representatives = walk_basins(tree, epsilon)
+    labels, representatives = walk_basins(tree, tree.persistence < epsilon)
     assert np.allclose(tree.basin_map(epsilon), labels)
     assert np.array_equal(tree.basin_representatives(epsilon), representatives)
 

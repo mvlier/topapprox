@@ -4,6 +4,10 @@ All of them do the same three things: turn the input into a filtration (values
 plus edges), hand it to a backend to obtain a :class:`~topapprox.merge_tree.MergeTree`,
 and map the tree's answers back to the caller's layout.
 
+What a filter removes is described by a criterion on basins; see
+:mod:`topapprox.criteria`.  A number ``epsilon`` is short for
+``persistence < epsilon``, the low-persistence filter.
+
 Filtering ``1``-dimensional features is filtering ``0``-dimensional features of
 the negated signal on the dual complex, so a single ``dual`` flag covers both.
 """
@@ -16,7 +20,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
 from .backends import resolve_backend
-from .basins import BasinHierarchy, _epsilon
+from .basins import BasinHierarchy
 from .graph import GraphWithFaces
 from .grids import grid_boundary, grid_faces
 from .merge_tree import MergeTree
@@ -28,7 +32,8 @@ __all__ = [
     "ImageFilter",
     "GraphFilter",
     "TopologicalFilter",
-    "low_pers_filter",
+    "bands",
+    "filter",
     "persistence_diagram",
 ]
 
@@ -59,30 +64,101 @@ class TopologicalFilter:
         """Map per-tree-vertex values back to the caller's signal layout."""
         raise NotImplementedError
 
-    def low_pers_filter(self, epsilon: float, *, size_range: Sequence[float] | None = None):
-        """Signal with every feature of persistence below ``epsilon`` removed."""
-        return self._restore(self.tree.low_pers_filter(epsilon, size_range=size_range))
+    def filter(self, criterion, *, rule: str = "min"):
+        """The signal with the basins selected by ``criterion`` filled.
 
-    def basin_map(self, epsilon: float = 0.0):
-        """Birth value of the basin each sample belongs to at threshold ``epsilon``."""
-        return self._restore(self.tree.basin_map(epsilon))
+        ``criterion`` is a :class:`~topapprox.criteria.Criterion`, e.g.
+        ``(persistence < 0.1) & (area < 50)``, or a number ``epsilon``, short for
+        ``persistence < epsilon``.  Removed basins are filled up to the level
+        at which they merge, which raises the signal (lowers it, for a dual
+        filter) by at most the largest persistence removed; every other
+        feature keeps its persistence pair.  ``rule`` says what happens to
+        basins nested in removed ones; see
+        :meth:`~topapprox.merge_tree.MergeTree.removed_basins`.
+        """
+        return self._restore(self.tree.filter(criterion, rule=rule))
+
+    def split(self, criterion, *, rule: str = "min") -> tuple[np.ndarray, np.ndarray]:
+        """``(kept, removed)``: the filtered signal and what filtering took away.
+
+        ``kept`` is :meth:`filter` and ``removed = signal - kept``, so the two
+        add up to the signal (up to rounding), and the removed basins are
+        carried by ``removed`` alone:
+
+        * the persistence pairs of ``kept`` are those of the surviving basins;
+        * those of ``removed`` are those of the removed basins, with the same
+          persistence: each removed basin is translated so that the topmost
+          removed basin containing it dies at ``0``.  For a primal filter the
+          deepest one becomes the essential class of ``removed``.
+
+        ``removed`` is ``<= 0`` (``>= 0`` for a dual filter), and its
+        magnitude is below the largest persistence removed.  So
+        ``split(epsilon)`` separates the features of persistence below
+        ``epsilon`` (``removed``) from the others (``kept``).
+        """
+        kept = self.filter(criterion, rule=rule)
+        return kept, self._basin_signal() - kept
+
+    def bands(self, criteria: Iterable, *, rule: str = "min") -> np.ndarray:
+        """Decompose the signal into the features removed by successive criteria.
+
+        ``criteria`` ``c_1, ..., c_k`` must remove nested sets of basins: each
+        removes every basin that the previous one removes, as increasing
+        persistence thresholds do.  Returns ``k + 1`` arrays stacked along a
+        new first axis, which add up to the signal (up to rounding):
+
+        * band ``0`` is what ``c_1`` removes, ``signal - filter(c_1)``;
+        * band ``i`` is what ``c_{i+1}`` removes beyond ``c_i``,
+          ``filter(c_i) - filter(c_{i+1})``;
+        * band ``k`` is ``filter(c_k)``, what survives them all.
+
+        Each band carries exactly the persistence pairs of its basins, as in
+        :meth:`split`.  For thresholds ``a < b``, ``low, mid, high =
+        bands([a, b])`` holds the features of persistence below ``a``, in
+        ``[a, b)``, and at least ``b`` (with the essential ones).
+        """
+        if not isinstance(criteria, Iterable) or isinstance(criteria, str):
+            raise TypeError("bands expects a sequence of criteria; use split for a single one.")
+        criteria = list(criteria)
+        if not criteria:
+            raise ValueError("bands needs at least one criterion.")
+        removed = [self.tree.removed_basins(criterion, rule=rule) for criterion in criteria]
+        for i, (inner, outer) in enumerate(zip(removed, removed[1:])):
+            if np.any(inner & ~outer):
+                raise ValueError(
+                    f"Criterion {i + 1} keeps basins that criterion {i} removes; bands need "
+                    "nested removals, e.g. increasing persistence thresholds."
+                )
+        levels = [self._basin_signal()] + [self.filter(c, rule=rule) for c in criteria]
+        parts = [upper - lower for upper, lower in zip(levels, levels[1:])]
+        return np.stack(parts + [levels[-1]])
+
+    def basin_map(self, criterion=0.0, *, rule: str = "min"):
+        """Birth value of the basin each sample belongs to once ``criterion`` is applied."""
+        return self._restore(self.tree.basin_map(criterion, rule=rule))
 
     def _basin_signal(self):
         """Original sample values/layout, excluding all auxiliary vertices."""
         raise NotImplementedError
 
-    def basin_labels(self, epsilon: float = 0.0):
+    def basin_labels(self, criterion=0.0, *, rule: str = "min"):
         """Integer birth-vertex IDs, even for equal births and dual filtrations.
 
         IDs are local to this tree. Use ``basin_hierarchy().labels()`` for
         compact row indices suitable for indexing node feature arrays.
         """
         signal = self._basin_signal()
-        return self.tree.basin_representatives(_epsilon(epsilon))[:signal.size].reshape(signal.shape)
+        labels = self.tree.basin_representatives(criterion, rule=rule)
+        return labels[: signal.size].reshape(signal.shape)
 
-    def basin_hierarchy(self, epsilon: float = 0.0) -> BasinHierarchy:
-        """Attributed nested regions, reusing the already-built merge tree."""
-        return BasinHierarchy(self.tree, self._basin_signal(), epsilon=epsilon, dual=self.dual)
+    def basin_hierarchy(self, criterion=0.0, *, rule: str = "min") -> BasinHierarchy:
+        """Attributed nested regions of the basins that ``criterion`` keeps.
+
+        Reuses the already-built merge tree.
+        """
+        return BasinHierarchy(
+            self.tree, self._basin_signal(), criterion, rule=rule, dual=self.dual
+        )
 
     @property
     def merge_index(self):
@@ -217,7 +293,7 @@ class TopologicalFilter:
 
 
 class ImageFilter(TopologicalFilter):
-    """Low-persistence filtering of a signal sampled on a 1-D, 2-D or 3-D grid.
+    """Topological filtering of a signal sampled on a 1-D, 2-D or 3-D grid.
 
     Parameters
     ----------
@@ -246,7 +322,7 @@ class ImageFilter(TopologicalFilter):
         if self.dual:  # the point at infinity, born before everything else
             values = np.concatenate((values, [-np.inf]))
         parent, linking_vertex, root = self.backend.reduce_grid(values, self.shape, dual=self.dual)
-        return MergeTree(values, parent, linking_vertex, root)
+        return MergeTree(values, parent, linking_vertex, root, n_samples=self.n_cells)
 
     def _restore(self, values: NDArray[np.float64]) -> np.ndarray:
         out = values[: self.n_cells]
@@ -257,7 +333,7 @@ class ImageFilter(TopologicalFilter):
 
 
 class GraphFilter(TopologicalFilter):
-    """Low-persistence filtering of a signal on a :class:`~topapprox.graph.GraphWithFaces`."""
+    """Topological filtering of a signal on a :class:`~topapprox.graph.GraphWithFaces`."""
 
     def __init__(
         self, graph: GraphWithFaces, *, dual: bool = False, method: str = "auto"
@@ -308,7 +384,9 @@ class GraphFilter(TopologicalFilter):
         else:
             values, edges = self.graph.signal, self.graph.edges
         parent, linking_vertex, root = self.backend.reduce_edges(values, edges)
-        return MergeTree(values, parent, linking_vertex, root)
+        return MergeTree(
+            values, parent, linking_vertex, root, n_samples=self.graph.n_vertices
+        )
 
     def _restore(self, values: NDArray[np.float64]) -> np.ndarray:
         out = values[: self.graph.n_vertices]
@@ -317,6 +395,17 @@ class GraphFilter(TopologicalFilter):
 
     def _basin_signal(self):
         return self.graph.signal.reshape(self.shape) if self.shape is not None else self.graph.signal
+
+    def basin_hierarchy(self, criterion=0.0, *, rule: str = "min") -> BasinHierarchy:
+        """Attributed nested regions of the basins that ``criterion`` keeps.
+
+        Reuses the already-built merge tree. The hierarchy keeps a reference to
+        the graph, for drawing, unless the graph was made from an array.
+        """
+        return BasinHierarchy(
+            self.tree, self._basin_signal(), criterion, rule=rule, dual=self.dual,
+            graph=self.graph if self.shape is None else None,
+        )
 
     def with_dual(self, dual: bool) -> "GraphFilter":
         """The same graph and backend, filtered in the other degree."""
@@ -342,17 +431,20 @@ class GraphFilter(TopologicalFilter):
 # ----------------------------------------------------------------------
 
 
-def _thresholds(epsilon, steps: tuple[str, ...]) -> tuple[float, ...]:
-    """Resolve ``epsilon`` into one threshold per filtering step."""
-    if isinstance(epsilon, Mapping):
-        return tuple(float(epsilon[int(step)] if int(step) in epsilon else epsilon[step])
-                     for step in steps)
-    if np.isscalar(epsilon):
-        return tuple(float(epsilon) for _ in steps)
-    values = tuple(float(value) for value in epsilon)
-    if len(values) != 2:
-        raise ValueError("A sequence epsilon must hold exactly two values, for H0 and H1.")
-    return tuple(values[int(step)] for step in steps)
+def _criteria(criterion, steps: tuple[str, ...]) -> tuple:
+    """Resolve ``criterion`` into one criterion per filtering step."""
+    if isinstance(criterion, Mapping):
+        def pick(step):
+            for key in (int(step), step):
+                if key in criterion:
+                    return criterion[key]
+            raise KeyError(f"No criterion given for degree {step}.")
+        return tuple(pick(step) for step in steps)
+    if isinstance(criterion, (tuple, list)):
+        if len(criterion) != 2:
+            raise ValueError("A sequence of criteria must hold exactly two, for degrees 0 and 1.")
+        return tuple(criterion[int(step)] for step in steps)
+    return tuple(criterion for _ in steps)
 
 
 def _make_filter(signal, *, dual: bool, method: str, template: GraphWithFaces | None):
@@ -361,29 +453,33 @@ def _make_filter(signal, *, dual: bool, method: str, template: GraphWithFaces | 
     return GraphFilter(template.with_signal(signal), dual=dual, method=method)
 
 
-def low_pers_filter(
+def filter(
     signal: ArrayLike | GraphWithFaces,
-    epsilon,
+    criterion,
     *,
     order: str = "01",
+    rule: str = "min",
     method: str = "auto",
-    size_range: Sequence[float] | None = None,
 ) -> np.ndarray:
-    """Remove low-persistence features from an array or a graph signal.
+    """Remove the basins selected by ``criterion`` from an array or a graph signal.
 
     Parameters
     ----------
     signal
         An array (1-D, 2-D or 3-D), or a :class:`~topapprox.graph.GraphWithFaces`
         carrying the signal to filter.
-    epsilon
-        A single threshold, a ``(eps_H0, eps_H1)`` pair, or a mapping keyed by
-        ``0``/``1``.
+    criterion
+        What to remove: a :class:`~topapprox.criteria.Criterion` or a number
+        ``epsilon``, short for ``persistence < epsilon``.  Give a mapping keyed
+        by ``0``/``1``, or a pair, for different criteria per degree.
     order
-        Which homological degrees to filter and in which order, e.g. ``"01"``
-        for components first and cycles second, or ``"0"`` for components only.
-    size_range
-        Optional ``(min, max)`` basin size; see :meth:`MergeTree.low_pers_filter`.
+        Which degrees to filter and in which order, e.g. ``"01"`` for
+        components (minima) first and cycles (maxima; cavities for 3-D arrays)
+        second, or ``"0"`` for components only.  Each step builds the merge
+        tree of the previous step's output.
+    rule
+        ``"min"`` or ``"max"``; see
+        :meth:`~topapprox.merge_tree.MergeTree.removed_basins`.
     """
     steps = tuple(order)
     if any(step not in "01" for step in steps):
@@ -394,10 +490,34 @@ def low_pers_filter(
     else:
         template, current = None, np.ascontiguousarray(signal, dtype=np.float64)
 
-    for step, threshold in zip(steps, _thresholds(epsilon, steps)):
-        filtered = _make_filter(current, dual=step == "1", method=method, template=template)
-        current = filtered.low_pers_filter(threshold, size_range=size_range)
+    for step, step_criterion in zip(steps, _criteria(criterion, steps)):
+        step_filter = _make_filter(current, dual=step == "1", method=method, template=template)
+        current = step_filter.filter(step_criterion, rule=rule)
     return current
+
+
+def bands(
+    signal: ArrayLike | GraphWithFaces,
+    criteria: Iterable,
+    *,
+    dual: bool = False,
+    rule: str = "min",
+    method: str = "auto",
+) -> np.ndarray:
+    """Decompose an array or a graph signal into bands of features.
+
+    ``bands(signal, [a, b])`` returns ``low, mid, high`` stacked along a new
+    first axis: the features of persistence below ``a``, in ``[a, b)`` and at
+    least ``b``, which add up to the signal.  Criteria other than thresholds
+    are allowed as long as each removes everything the previous one removes;
+    see :meth:`TopologicalFilter.bands`.  A decomposition concerns one degree
+    at a time: ``dual=True`` decomposes cycles (maxima) instead of components.
+    """
+    if isinstance(signal, GraphWithFaces):
+        front = GraphFilter(signal, dual=dual, method=method)
+    else:
+        front = ImageFilter(signal, dual=dual, method=method)
+    return front.bands(criteria, rule=rule)
 
 
 def persistence_diagram(

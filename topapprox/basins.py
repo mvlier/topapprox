@@ -1,6 +1,8 @@
 """Spatial, attributed views of a basin hierarchy.
 
-Nodes have *compact row indices*, with the essential root at row zero.
+A hierarchy keeps the basins of a merge tree that a criterion (see
+:mod:`topapprox.criteria`) does not remove.  Nodes have *compact row indices*,
+with the essential root at row zero.
 ``node_ids`` maps those rows back to vertices of the original merge tree.
 ``atom_id`` assigns each input sample to its deepest retained basin. Together
 with ``parent`` it represents every nested support without storing dense masks.
@@ -16,16 +18,10 @@ from typing import Sequence
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .criteria import RULES, as_criterion
 from .merge_tree import MergeTree
 
 __all__ = ["BasinHierarchy", "BasinEnergy"]
-
-
-def _epsilon(value: float) -> float:
-    value = float(value)
-    if np.isnan(value) or value < 0:
-        raise ValueError("epsilon must be nonnegative (positive infinity is allowed).")
-    return value
 
 
 def _divide(values, counts):
@@ -53,15 +49,23 @@ class BasinEnergy:
 
 
 class BasinHierarchy:
-    """A persistence-pruned hierarchy with exact original-sample supports.
+    """A pruned basin hierarchy with exact original-sample supports.
 
     Usually constructed with ``ImageFilter.basin_hierarchy`` or
     ``GraphFilter.basin_hierarchy``. ``signal`` contains original values, before
-    any dual negation. ``sample_vertices`` excludes virtual graph vertices and
-    the dual point at infinity. ``shape`` is the original sample layout.
+    any dual negation, one per original sample of the tree (its vertices
+    ``0, ..., tree.n_samples - 1``), in the layout of the samples. The basins
+    that ``criterion`` removes under ``rule`` are dropped; see
+    :meth:`~topapprox.merge_tree.MergeTree.removed_basins`.
 
     Birth/death metadata use the tree's filtration coordinates (``-signal``
-    for dual trees). Feature means and variances always use ``signal``. The
+    for dual trees). ``node_ids`` are the samples where the basins are born
+    (their minima, or maxima for dual trees; the root of a dual tree is the
+    virtual point at infinity) and ``saddle`` the samples where they merge into
+    their parents, ``-1`` for the root and other essential nodes, and for
+    basins that merge at a face of a graph. ``graph`` is the
+    :class:`~topapprox.graph.GraphWithFaces` the signal lives on, if any;
+    ``GraphFilter`` supplies it, except for graphs made from arrays. Feature means and variances always use ``signal``. The
     finite feature table encodes essential persistence/fill volume as zero and
     supplies ``is_root`` and ``is_essential`` flags. Graphs with multiple holes
     can have non-root essential nodes. Treat structural arrays as immutable.
@@ -72,38 +76,36 @@ class BasinHierarchy:
         self,
         tree: MergeTree,
         signal: ArrayLike,
+        criterion=0.0,
         *,
-        shape: tuple[int, ...] | None = None,
-        sample_vertices: ArrayLike | None = None,
-        epsilon: float = 0.0,
+        rule: str = "min",
         dual: bool = False,
+        graph=None,
     ):
-        self.epsilon = _epsilon(epsilon)
+        if rule not in RULES:
+            raise ValueError(f"rule must be one of {RULES}, got {rule!r}.")
+        self.criterion = as_criterion(criterion)
+        self.rule = rule
         self.dual = bool(dual)
         self._tree = tree
         self.signal = np.array(signal, dtype=float, copy=True)
-        self.shape = self.signal.shape if shape is None else tuple(shape)
+        self.shape = self.signal.shape
         if not self.shape or any(s <= 0 for s in self.shape):
             raise ValueError("The sample domain must be nonempty.")
-        if self.signal.size != int(np.prod(self.shape)) or not np.isfinite(self.signal).all():
-            raise ValueError("signal must be finite and match shape.")
-        self.signal = self.signal.reshape(self.shape)
+        if not np.isfinite(self.signal).all():
+            raise ValueError("signal must be finite.")
         self.n_samples = self.signal.size
-        if sample_vertices is None:
-            sample_vertices = np.arange(self.n_samples)
-        raw_vertices = np.asarray(sample_vertices)
-        if raw_vertices.dtype.kind not in "iu":
-            raise ValueError("sample_vertices must be integer vertex indices.")
-        self._sample_vertices = np.array(raw_vertices, dtype=np.int64, copy=True)
-        if (
-            self._sample_vertices.shape != (self.n_samples,)
-            or np.any(self._sample_vertices < 0)
-            or np.any(self._sample_vertices >= tree.n_vertices)
-            or np.unique(self._sample_vertices).size != self.n_samples
-        ):
-            raise ValueError("sample_vertices must be distinct valid vertices, one per sample.")
+        if self.n_samples != tree.n_samples:
+            raise ValueError(
+                f"signal has {self.n_samples} samples, the tree {tree.n_samples}."
+            )
+        if graph is not None and graph.n_vertices != self.n_samples:
+            raise ValueError(
+                f"graph has {graph.n_vertices} vertices, the signal {self.n_samples} samples."
+            )
+        self.graph = graph
 
-        representatives = tree.basin_representatives(self.epsilon)
+        representatives = tree.basin_representatives(self.criterion, rule=self.rule)
         retained = np.unique(representatives)
         others = retained[retained != tree.root]
         others = others[np.argsort(tree.depth[others], kind="stable")]
@@ -115,10 +117,15 @@ class BasinHierarchy:
         self.parent = lookup[representatives[tree.parent[self.node_ids]]]
         if np.any(self.parent[1:] < 0) or np.any(self.parent[1:] >= np.arange(1, self.n_nodes)):
             raise ValueError("BasinHierarchy requires one connected rooted merge tree.")
-        self.atom_id = lookup[representatives[self._sample_vertices]].reshape(self.shape)
+        self.atom_id = lookup[representatives[: self.n_samples]].reshape(self.shape)
         self.birth = tree.birth[self.node_ids].copy()
         self.death = tree.death[self.node_ids].copy()
         self.persistence = tree.persistence[self.node_ids].copy()
+        saddle = tree.linking_vertex[self.node_ids]
+        self.saddle = np.where(
+            np.isfinite(self.death) & (saddle >= 0) & (saddle < self.n_samples), saddle, -1
+        )
+        self.saddle[self.root] = -1
         self.is_root = np.arange(self.n_nodes) == self.root
         self.is_essential = ~np.isfinite(self.persistence)
         # Retained nodes are ordered by original depth, hence parents precede children.
@@ -126,7 +133,7 @@ class BasinHierarchy:
         for v in range(1, self.n_nodes):
             self.depth[v] = self.depth[self.parent[v]] + 1
         for array in (
-            self.signal, self._sample_vertices, self.node_ids, self.parent,
+            self.signal, self.node_ids, self.parent, self.saddle,
             self.atom_id, self.birth, self.death, self.persistence, self.is_root,
             self.is_essential, self.depth,
         ):
@@ -135,7 +142,7 @@ class BasinHierarchy:
     def __repr__(self):
         return (
             f"BasinHierarchy(n_nodes={self.n_nodes}, shape={self.shape}, "
-            f"epsilon={self.epsilon}, dual={self.dual})"
+            f"criterion={self.criterion!r}, rule={self.rule!r}, dual={self.dual})"
         )
 
     @cached_property
@@ -386,32 +393,37 @@ class BasinHierarchy:
             "parent_is_root": parent == 0,
         }
 
-    def at_threshold(self, epsilon: float):
-        """Requery the original tree at a threshold, without rebuilding it."""
+    def with_criterion(self, criterion, *, rule: str | None = None):
+        """Requery the original tree with another criterion, without rebuilding it.
+
+        This can also restore finer structure than the current view. ``rule``
+        defaults to the current one.
+        """
         return BasinHierarchy(
-            self._tree, self.signal, shape=self.shape,
-            sample_vertices=self._sample_vertices, epsilon=epsilon, dual=self.dual,
+            self._tree, self.signal, criterion,
+            rule=self.rule if rule is None else rule, dual=self.dual, graph=self.graph,
         )
 
     def path_features(
         self,
-        epsilons: Sequence[float],
+        criteria: Sequence,
         *,
         features=("persistence", "area_fraction", "mean", "std", "depth", "child_count"),
     ):
-        """Fixed-channel image: threshold-major concatenation of basin features.
+        """Fixed-channel image: criterion-major concatenation of basin features.
 
-        Each threshold reuses the original merge tree. Depth, height and child
-        count refer to that threshold's retained hierarchy. The output has
-        ``shape + (len(epsilons) * len(features),)``. Thresholds and feature names
+        ``criteria`` are criteria or persistence thresholds; each reuses the
+        original merge tree under this hierarchy's rule. Depth, height and
+        child count refer to that criterion's retained hierarchy. The output has
+        ``shape + (len(criteria) * len(features),)``. Criteria and feature names
         should be shared across images. Dense output costs O(samples * channels).
         """
-        epsilons, features = tuple(epsilons), tuple(features)
-        if not epsilons or not features:
-            raise ValueError("At least one threshold and feature are required.")
+        criteria, features = tuple(criteria), tuple(features)
+        if not criteria or not features:
+            raise ValueError("At least one criterion and feature are required.")
         maps = []
-        for epsilon in epsilons:
-            h = self if float(epsilon) == self.epsilon else self.at_threshold(epsilon)
+        for criterion in criteria:
+            h = self if criterion is self.criterion else self.with_criterion(criterion)
             table = h.node_features()
             if any(name not in table for name in features):
                 raise ValueError("Unknown basin feature name.")

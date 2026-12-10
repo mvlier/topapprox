@@ -30,8 +30,8 @@ def lexsorted(pairs):
 @pytest.mark.parametrize("epsilon", [0.2])
 def test_pagoda_filtering(epsilon, method):
     image = np.load(PAGODA)
-    h0 = ta.ImageFilter(image, method=method).low_pers_filter(epsilon)
-    h1 = ta.ImageFilter(image, dual=True, method=method).low_pers_filter(epsilon)
+    h0 = ta.ImageFilter(image, method=method).filter(epsilon)
+    h1 = ta.ImageFilter(image, dual=True, method=method).filter(epsilon)
 
     assert np.abs(h0 - image).max() < epsilon
     assert np.abs(h1 - image).max() < epsilon
