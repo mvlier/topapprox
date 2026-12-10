@@ -7,7 +7,8 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "topapprox"
-version = "0.3.0"
+# The version is set in topapprox/_version.py only; see [tool.scikit-build.metadata].
+dynamic = ["version"]
 description = "Persistent-homology-based filtering for arrays and graph signals."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -80,6 +81,11 @@ wheel.packages = ["topapprox"]
 cmake.version = ">=3.26"
 # Build a single abi3 wheel on CPython >= 3.12; 3.10/3.11 stay version-specific.
 wheel.py-api = "cp312"
+
+[tool.scikit-build.metadata.version]
+# Single source of the version: __version__ in topapprox/_version.py.
+provider = "scikit_build_core.metadata.regex"
+input = "topapprox/_version.py"
 
 [tool.scikit-build.sdist]
 include = [
