@@ -81,7 +81,7 @@ def _cone_edges(polygons: Sequence[Polygon], apexes: NDArray[np.int64]) -> NDArr
     flat, lengths = _flatten(polygons)
     if flat.size == 0:
         return np.empty((0, 2), dtype=np.int64)
-    return np.stack((flat, np.repeat(apexes, lengths)), axis=1)
+    return np.stack((flat, np.repeat(apexes, lengths.astype(np.intp))), axis=1)
 
 
 def _unique_edges(pairs: NDArray[np.int64], n_vertices: int) -> NDArray[np.int64]:

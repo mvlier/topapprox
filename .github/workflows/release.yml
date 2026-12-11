@@ -54,7 +54,9 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    if: startsWith(github.ref, 'refs/tags/v')
+    # PyPI trusts uploads from this repository only; forks build and test the
+    # wheels but publish nothing.
+    if: github.repository == 'mvlier/topapprox' && startsWith(github.ref, 'refs/tags/v')
     needs: [build_wheels, build_sdist]
     runs-on: ubuntu-latest
     environment:

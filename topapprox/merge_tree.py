@@ -45,7 +45,8 @@ def _concatenate_ranges(start: NDArray[np.int64], length: NDArray[np.int64]) -> 
     if total == 0:
         return np.empty(0, dtype=np.int64)
     shifted = np.concatenate((np.zeros(1, dtype=np.int64), np.cumsum(length)[:-1]))
-    return np.arange(total, dtype=np.int64) + np.repeat(start - shifted, length)
+    # np.repeat casts its counts to intp only when that is safe: not int64 on 32-bit platforms.
+    return np.arange(total, dtype=np.int64) + np.repeat(start - shifted, length.astype(np.intp))
 
 
 class MergeTree:
