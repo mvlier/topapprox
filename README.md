@@ -19,7 +19,7 @@ A topological filter removes selected features of a signal and leaves the rest o
 
 The classic choice, the low-persistence filter, removes features whose persistence is below a threshold `epsilon`: small oscillations, shallow basins and weak cycles go, large-scale structure stays, and the output remains within `epsilon` of the input in the `L^inf` norm. In general the output moves by at most the largest persistence removed.
 
-**Try it in your browser:** the [interactive demo](https://mvlier.github.io/topapprox/) runs this package in the page (through Pyodide). Draw a signal, open a picture or step through a volume, and watch the filters, the persistence bands and the basin hierarchy respond; each view shows the Python call that produces it.
+**Try it in your browser:** the [interactive demo](https://shizuo-kaji.github.io/topapprox/) runs this package in the page (through Pyodide). Draw a signal, open a picture or step through a volume, and watch the filters, the persistence bands and the basin hierarchy respond; each view shows the Python call that produces it.
 
 ## Installation
 
@@ -219,7 +219,7 @@ ta.ImageFilter(image, method="python")   # NumPy reference implementation
 
 ## Documentation & examples
 
-- [Interactive demo](https://mvlier.github.io/topapprox/) (source in [web/](web/README.md))
+- [Interactive demo](https://shizuo-kaji.github.io/topapprox/) (source in [web/](web/README.md))
 - [Filtering with criteria](docs/filtering.md)
 - [Interactive Tutorial](notebook/Interactive_Tutorial_topapprox.ipynb)
 - [Filtering with criteria, rules and persistence bands](notebook/Filtering_with_Criteria.ipynb)

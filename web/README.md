@@ -2,7 +2,7 @@
 
 A static web page that runs `topapprox` itself in the browser, through
 [Pyodide](https://pyodide.org) (CPython compiled to WebAssembly). It is
-published at <https://mvlier.github.io/topapprox/>.
+published at <https://shizuo-kaji.github.io/topapprox/>.
 
 | File | Role |
 | --- | --- |
@@ -47,6 +47,8 @@ basin's mask.
 builds the site and deploys it to GitHub Pages whenever `web/` or `topapprox/`
 changes on `main` (or when it is started by hand from the Actions tab).
 
-It needs Pages to be turned on once, by someone with admin rights on the
-repository: **Settings → Pages → Build and deployment → Source: GitHub
+The site is served from the `shizuo-kaji/topapprox` repository, and the
+workflow runs only there. To serve it from another copy, change the `if:`
+condition in the workflow and turn Pages on in that repository once (it needs
+admin rights): **Settings → Pages → Build and deployment → Source: GitHub
 Actions**.

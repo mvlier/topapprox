@@ -22,6 +22,9 @@ concurrency:
 
 jobs:
   build:
+    # The demo is hosted from this repository only; in other copies (the
+    # upstream one, forks) Pages is not turned on, so the job is skipped.
+    if: github.repository == 'shizuo-kaji/topapprox'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
